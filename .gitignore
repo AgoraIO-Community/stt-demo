@@ -1,0 +1,11 @@
+node_modules
+.DS_Store
+dist
+CONTEXT.md
+.tanstack
+.env
+.superpowers/
+.playwright-mcp
+stt-demo-runtime-export/
+stt-demo-cn-export/
+stt-demo-global-export/

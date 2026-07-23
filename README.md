@@ -1,0 +1,68 @@
+# STT Demo
+
+A locally runnable real-time transcription and translation demo. It defaults to the English product experience and keeps runtime English/Chinese switching available.
+
+## Quick start
+
+```bash
+bun install --frozen-lockfile
+cp env.example .env
+bun run dev:web
+```
+
+Open <http://localhost:3000>. Leaving all SSO provider variables empty enables guest mode. You must still configure `AUTH_SESSION_SECRET`, the RTC App ID, and the mobile viewer signing secret.
+
+## Optional SSO
+
+Configure the complete provider set together when SSO is required:
+
+```dotenv
+SSO_BASE_URL="https://sso2.agora.io"
+SSO_CLIENT_ID="console"
+SSO_CLIENT_SECRET="your-sso-client-secret"
+SSO_SCOPE="basic_info"
+SSO_OPEN_API_BASE_URL="https://sso-open.agora.io"
+```
+
+## Common commands
+
+```bash
+bun run dev:web
+bun run build:web
+bun run test:web
+```
+
+## Configuration reference
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_LOCALE` | Default product locale before the browser stores a locale cookie. |
+| `AUTH_SESSION_SECRET` | Server-side signing secret for guest and SSO sessions. |
+| `VITE_AGORA_RTC_APP_ID` | Agora App ID used by RTC and STT. |
+| `VITE_AGORA_RTM_APP_ID` | RTM App ID; it may use the same project as RTC. |
+| `AGORA_STT_REST_BASE_URL` | STT REST API endpoint for this edition. |
+| `MOBILE_VIEWER_TOKEN_SECRET` | Server-side signing secret for mobile viewer tokens. |
+| `AGORA_STT_CAPTION_*` | Optional VTT object-storage configuration; leave all empty to disable VTT downloads. |
+
+## Security
+
+- Never commit `.env`, App Certificates, Basic Auth values, customer secrets, or storage credentials.
+- Only browser-visible values use the `VITE_` prefix. Never expose server secrets through that prefix.
+- Leaving a certificate empty uses static App ID mode for the corresponding RTC or RTM path.
+
+## Export contents
+
+- `.gitignore`
+- `biome.json`
+- `bun.lock`
+- `package.json`
+- `apps/web/package.json`
+- `apps/web/server.mjs`
+- `apps/web/tsconfig.json`
+- `apps/web/vite.config.ts`
+- `apps/web/public`
+- `apps/web/src`
+- `README.md`
+- `env.example`
+
+This source package excludes real environment files, Git metadata, tests, deployment configuration, internal documentation, dependencies, and build output.

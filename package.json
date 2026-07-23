@@ -1,0 +1,26 @@
+{
+  "name": "stt-demo-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "bun run dev:web",
+    "dev:web": "bun run --cwd apps/web --bun dev",
+    "build": "bun run build:web",
+    "build:web": "bun run --cwd apps/web build",
+    "preview": "bun run preview:web",
+    "preview:web": "bun run --cwd apps/web preview",
+    "test": "bun run test:web",
+    "test:web": "bun run --cwd apps/web test",
+    "format": "bun run format:web",
+    "format:web": "bun run --cwd apps/web format",
+    "lint": "bun run lint:web",
+    "lint:web": "bun run --cwd apps/web lint",
+    "check": "bun run check:web",
+    "check:web": "bun run --cwd apps/web check",
+    "export:runtime": "bun run --cwd apps/web export:runtime",
+    "check:harness": "node scripts/check-harness.mjs"
+  }
+}
