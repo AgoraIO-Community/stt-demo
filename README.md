@@ -50,9 +50,22 @@ bun run test:web
 - Only browser-visible values use the `VITE_` prefix. Never expose server secrets through that prefix.
 - Leaving a certificate empty uses static App ID mode for the corresponding RTC or RTM path.
 
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) for repository setup, verification,
+and pull request guidance. Participation in this project is governed by the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+
 ## Export contents
 
 - `.gitignore`
+- `CODE_OF_CONDUCT.md`
+- `CONTRIBUTING.md`
+- `LICENSE`
 - `biome.json`
 - `bun.lock`
 - `package.json`
