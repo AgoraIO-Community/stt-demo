@@ -39,7 +39,9 @@ bun run test:web
 | `VITE_LOCALE` | Default product locale before the browser stores a locale cookie. |
 | `AUTH_SESSION_SECRET` | Server-side signing secret for guest and SSO sessions. |
 | `VITE_AGORA_RTC_APP_ID` | Agora App ID used by RTC and STT. |
+| `AGORA_RTC_APP_CERTIFICATE` | Server-side certificate used to issue RTC tokens; leave empty to use App ID mode. |
 | `VITE_AGORA_RTM_APP_ID` | RTM App ID; it may use the same project as RTC. |
+| `AGORA_RTM_APP_CERTIFICATE` | Server-side certificate used to issue RTM tokens; leave empty to use App ID mode. |
 | `AGORA_STT_REST_BASE_URL` | STT REST API endpoint for this edition. |
 | `MOBILE_VIEWER_TOKEN_SECRET` | Server-side signing secret for mobile viewer tokens. |
 | `AGORA_STT_CAPTION_*` | Optional VTT object-storage configuration; leave all empty to disable VTT downloads. |
