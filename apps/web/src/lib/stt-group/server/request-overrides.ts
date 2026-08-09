@@ -14,6 +14,11 @@ export type ResolvedDeveloperOverrides = {
 
 const APP_ID_PATTERN = /^[A-Za-z0-9]+$/;
 const HEADER_VALUE_PATTERN = /^[A-Za-z0-9._-]+$/;
+const INVALID_REQUEST_BASE_URL = "Invalid developer override: requestBaseUrl";
+const INVALID_ALLOWED_BASE_URL =
+	"AGORA_STT_ALLOWED_BASE_URLS contains an invalid URL";
+const INVALID_DEFAULT_BASE_URL =
+	"AGORA_STT_REST_BASE_URL contains an invalid URL";
 
 const assertAppId = (value: string) => {
 	if (!APP_ID_PATTERN.test(value)) {
@@ -23,19 +28,61 @@ const assertAppId = (value: string) => {
 	return value;
 };
 
-const normalizeBaseUrl = (value: string) => {
+const normalizeHttpBaseUrl = (value: string, invalidMessage: string) => {
+	const trimmed = value.trim();
 	let url: URL;
 	try {
-		url = new URL(value);
+		url = new URL(trimmed);
 	} catch {
-		throw new Error("Invalid developer override: requestBaseUrl");
+		throw new Error(invalidMessage);
 	}
 
 	if (url.protocol !== "http:" && url.protocol !== "https:") {
-		throw new Error("Invalid developer override: requestBaseUrl");
+		throw new Error(invalidMessage);
 	}
 
-	return url.toString().replace(/\/+$/, "");
+	return trimmed.replace(/\/+$/, "");
+};
+
+const normalizeRequestBaseUrl = (value: string) =>
+	normalizeHttpBaseUrl(value, INVALID_REQUEST_BASE_URL);
+
+const getAllowedSttRestBaseUrls = (env: EnvLike, defaultBaseUrl: string) => {
+	const allowedBaseUrls = new Set([
+		normalizeHttpBaseUrl(defaultBaseUrl, INVALID_DEFAULT_BASE_URL),
+	]);
+
+	for (const configuredValue of (env.AGORA_STT_ALLOWED_BASE_URLS ?? "").split(
+		",",
+	)) {
+		if (!configuredValue.trim()) {
+			continue;
+		}
+
+		allowedBaseUrls.add(
+			normalizeHttpBaseUrl(configuredValue, INVALID_ALLOWED_BASE_URL),
+		);
+	}
+
+	return allowedBaseUrls;
+};
+
+const resolveSttRestBaseUrl = (
+	env: EnvLike,
+	defaultBaseUrl: string,
+	requestedBaseUrl?: string,
+) => {
+	const allowedBaseUrls = getAllowedSttRestBaseUrls(env, defaultBaseUrl);
+	if (!requestedBaseUrl) {
+		return defaultBaseUrl;
+	}
+
+	const normalizedBaseUrl = normalizeRequestBaseUrl(requestedBaseUrl);
+	if (!allowedBaseUrls.has(normalizedBaseUrl)) {
+		throw new Error(`${INVALID_REQUEST_BASE_URL} is not allowed`);
+	}
+
+	return normalizedBaseUrl;
 };
 
 const assertHeaderValue = (value: string) => {
@@ -68,7 +115,7 @@ export const parseDeveloperOverrides = (
 		typeof record.requestBaseUrl === "string" &&
 		record.requestBaseUrl.trim()
 	) {
-		overrides.requestBaseUrl = normalizeBaseUrl(record.requestBaseUrl.trim());
+		overrides.requestBaseUrl = normalizeRequestBaseUrl(record.requestBaseUrl);
 	}
 
 	if (
@@ -111,7 +158,11 @@ export const buildSttServerConfigWithOverrides = (
 		appId,
 		sttRestAuthKey: env.AGORA_CUSTOMER_KEY || appId,
 		sttRestAuthSecret: env.AGORA_CUSTOMER_SECRET || config.appCertificate,
-		sttRestBaseUrl: overrides.requestBaseUrl ?? config.sttRestBaseUrl,
+		sttRestBaseUrl: resolveSttRestBaseUrl(
+			env,
+			config.sttRestBaseUrl,
+			overrides.requestBaseUrl,
+		),
 		requestHeaders: overrides.xServiceNamespace
 			? {
 					"X-Service-Namespace": overrides.xServiceNamespace,

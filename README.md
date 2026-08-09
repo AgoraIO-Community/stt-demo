@@ -39,10 +39,11 @@ bun run test:web
 | `VITE_LOCALE` | Default product locale before the browser stores a locale cookie. |
 | `AUTH_SESSION_SECRET` | Server-side signing secret for guest and SSO sessions. |
 | `VITE_AGORA_RTC_APP_ID` | Agora App ID used by RTC and STT. |
-| `AGORA_RTC_APP_CERTIFICATE` | Server-side certificate used to issue RTC tokens; leave empty to use App ID mode. |
+| `AGORA_RTC_APP_CERTIFICATE` | RTC App Certificate; when configured, the server generates dynamic tokens. Leave it empty to use App ID mode. |
 | `VITE_AGORA_RTM_APP_ID` | RTM App ID; it may use the same project as RTC. |
-| `AGORA_RTM_APP_CERTIFICATE` | Server-side certificate used to issue RTM tokens; leave empty to use App ID mode. |
+| `AGORA_RTM_APP_CERTIFICATE` | RTM App Certificate; when configured, the server generates dynamic tokens. Leave it empty to use App ID mode. |
 | `AGORA_STT_REST_BASE_URL` | STT REST API endpoint for this edition. |
+| `AGORA_STT_ALLOWED_BASE_URLS` | Additional STT REST Base URLs allowed by exact match, comma-separated; only trailing slashes are ignored. |
 | `MOBILE_VIEWER_TOKEN_SECRET` | Server-side signing secret for mobile viewer tokens. |
 | `AGORA_STT_CAPTION_*` | Optional VTT object-storage configuration; leave all empty to disable VTT downloads. |
 
@@ -54,20 +55,18 @@ bun run test:web
 
 ## Contributing
 
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) for repository setup, verification,
-and pull request guidance. Participation in this project is governed by the
-[Code of Conduct](CODE_OF_CONDUCT.md).
+Read the [contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md) before opening an issue or pull request.
 
 ## License
 
-This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+This project is licensed under the [Apache License 2.0](LICENSE).
 
 ## Export contents
 
-- `.gitignore`
+- `LICENSE`
 - `CODE_OF_CONDUCT.md`
 - `CONTRIBUTING.md`
-- `LICENSE`
+- `.gitignore`
 - `biome.json`
 - `bun.lock`
 - `package.json`
@@ -77,6 +76,7 @@ This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
 - `apps/web/vite.config.ts`
 - `apps/web/public`
 - `apps/web/src`
+- `apps/caption-viewer-desktop/README.md`
 - `README.md`
 - `env.example`
 
