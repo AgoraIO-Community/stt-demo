@@ -2,6 +2,8 @@
 
 A locally runnable real-time transcription and translation demo. It defaults to the English product experience and keeps runtime English/Chinese switching available.
 
+[Live demo](https://stt-demo-global.agora.io/) · [Build and test a bilingual caption room](docs/ai/RECIPE.md)
+
 ## Quick start
 
 ```bash
@@ -94,6 +96,7 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 - `apps/caption-viewer-desktop/build`
 - `apps/caption-viewer-desktop/src`
 - `apps/caption-viewer-desktop/scripts`
+- `docs/ai/RECIPE.md`
 - `README.md`
 - `env.example`
 
