@@ -1,4 +1,4 @@
-export const SUBTITLE_CAPTURE_CAPACITY = 10_000;
+export const SUBTITLE_CAPTURE_CAPACITY = 1_000;
 
 export type SubtitleCaptureEntry = {
 	seq: number;

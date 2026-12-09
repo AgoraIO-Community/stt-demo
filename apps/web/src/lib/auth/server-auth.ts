@@ -29,6 +29,7 @@ export const API_AUTH_EXEMPT_PATHS = new Set([
 	"/api/sso/logout",
 	"/api/sso/userInfo",
 	"/api/mobile-viewer/session",
+	"/api/mobile-viewer/room",
 	"/api/mobile-viewer/rtm-token",
 ]);
 

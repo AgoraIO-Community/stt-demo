@@ -1,4 +1,5 @@
 import {
+	Captions,
 	ChevronDown,
 	Copy,
 	Info,
@@ -7,6 +8,7 @@ import {
 	Palette,
 	PanelRight,
 	QrCode,
+	Settings2,
 } from "lucide-react";
 import * as React from "react";
 import shengwangLogoUrl from "#/assets/agora-logo.svg";
@@ -28,18 +30,14 @@ export type ProductShellProps = {
 	roomJoined: boolean;
 	sttRunning: boolean;
 	countdownText: string;
-	developerModeUnlocked: boolean;
-	developerModeEnabled: boolean;
-	developerModeBadgeLabel: string;
 	sidePanelVisible: boolean;
 	onBack?: () => void;
 	onSidePanelToggle: () => void;
 	onLogout: () => void;
 	onOpenPlugin: () => void;
 	onOpenQr: () => void;
+	onOpenPreset?: () => void;
 	onOpenSkinSettings?: () => void;
-	onDeveloperModeEntry: () => void;
-	onOpenDeveloperMode: () => void;
 	stage: React.ReactNode;
 	side: React.ReactNode;
 	dock: React.ReactNode;
@@ -59,18 +57,14 @@ export function ProductShell({
 	roomJoined,
 	sttRunning,
 	countdownText,
-	developerModeUnlocked,
-	developerModeEnabled,
-	developerModeBadgeLabel,
 	sidePanelVisible,
 	onBack,
 	onSidePanelToggle,
 	onLogout,
 	onOpenPlugin,
 	onOpenQr,
+	onOpenPreset,
 	onOpenSkinSettings,
-	onDeveloperModeEntry,
-	onOpenDeveloperMode,
 	stage,
 	side,
 	dock,
@@ -80,13 +74,11 @@ export function ProductShell({
 	const shouldAlignAgoraWordmark = !brandLogoUrl && locale === "en-US";
 	void displayName;
 	void avatarLabel;
-	void developerModeUnlocked;
 	void onOpenSkinSettings;
 	const [accessOpen, setAccessOpen] = React.useState(false);
 	const [avatarOpen, setAvatarOpen] = React.useState(false);
 	const [sessionInfoOpen, setSessionInfoOpen] = React.useState(false);
 	const [localeOpen, setLocaleOpen] = React.useState(false);
-	const clickTimestampsRef = React.useRef<number[]>([]);
 	const t = useT();
 	const sessionInfoPopoverRef = useDismissibleLayer({
 		open: sessionInfoOpen,
@@ -132,18 +124,47 @@ export function ProductShell({
 		setSessionInfoOpen((current) => !current);
 	};
 
-	const handleDeveloperModeEntry = () => {
-		const now = Date.now();
-		const recent = clickTimestampsRef.current.filter(
-			(value) => now - value <= 2000,
-		);
-		recent.push(now);
-		clickTimestampsRef.current = recent;
-		if (recent.length >= 5) {
-			clickTimestampsRef.current = [];
-			onDeveloperModeEntry();
-		}
-	};
+	const sessionInfoControl = (
+		<div
+			className="pop-anchor brand-room-info-anchor"
+			ref={sessionInfoPopoverRef}
+		>
+			<button
+				className="copy-btn brand-room-info-btn"
+				type="button"
+				aria-label={t("appShell.sessionInfo")}
+				aria-haspopup="menu"
+				aria-expanded={sessionInfoOpen}
+				onClick={handleSessionInfoToggle}
+			>
+				<Info size={11} />
+			</button>
+			{sessionInfoOpen ? (
+				<div
+					className="pop brand-room-info-pop"
+					role="menu"
+					aria-label={t("appShell.sessionInfo")}
+				>
+					{sessionInfoRows.map((row) => (
+						<div className="session-info-row" key={row.key}>
+							<span>{row.label}</span>
+							<strong>{row.value}</strong>
+							<button
+								className="session-info-copy"
+								type="button"
+								aria-label={t("appShell.copySessionInfoValue", {
+									label: row.label,
+								})}
+								onClick={() => void navigator.clipboard?.writeText(row.value)}
+							>
+								<Copy size={12} />
+							</button>
+						</div>
+					))}
+				</div>
+			) : null}
+		</div>
+	);
 
 	return (
 		<main className="stt-product-page">
@@ -196,12 +217,7 @@ export function ProductShell({
 							</button>
 						) : null}
 						<div className="brand tight">
-							<button
-								className="brand-mark brand-mark-button"
-								type="button"
-								aria-label={t("developerMode.hiddenEntry")}
-								onClick={handleDeveloperModeEntry}
-							>
+							<span className="brand-mark">
 								<img
 									src={
 										brandLogoUrl ??
@@ -216,26 +232,10 @@ export function ProductShell({
 												}`
 									}
 								/>
-							</button>
+							</span>
 							<div className="brand-stack">
 								<div className="brand-stack-heading">
-									<button
-										className="brand-title-button"
-										type="button"
-										aria-label={t("developerMode.hiddenEntry")}
-										onClick={handleDeveloperModeEntry}
-									>
-										<strong>{brandName}</strong>
-									</button>
-									{developerModeEnabled ? (
-										<button
-											type="button"
-											className="developer-mode-badge"
-											onClick={onOpenDeveloperMode}
-										>
-											{developerModeBadgeLabel}
-										</button>
-									) : null}
+									<strong>{brandName}</strong>
 								</div>
 								<div
 									className={
@@ -253,47 +253,7 @@ export function ProductShell({
 									>
 										<Copy size={11} />
 									</button>
-									<div
-										className="pop-anchor brand-room-info-anchor"
-										ref={sessionInfoPopoverRef}
-									>
-										<button
-											className="copy-btn brand-room-info-btn"
-											type="button"
-											aria-label={t("appShell.sessionInfo")}
-											aria-haspopup="menu"
-											aria-expanded={sessionInfoOpen}
-											onClick={handleSessionInfoToggle}
-										>
-											<Info size={11} />
-										</button>
-										{sessionInfoOpen ? (
-											<div
-												className="pop brand-room-info-pop"
-												role="menu"
-												aria-label={t("appShell.sessionInfo")}
-											>
-												{sessionInfoRows.map((row) => (
-													<div className="session-info-row" key={row.key}>
-														<span>{row.label}</span>
-														<strong>{row.value}</strong>
-														<button
-															className="session-info-copy"
-															type="button"
-															aria-label={t("appShell.copySessionInfoValue", {
-																label: row.label,
-															})}
-															onClick={() =>
-																void navigator.clipboard?.writeText(row.value)
-															}
-														>
-															<Copy size={12} />
-														</button>
-													</div>
-												))}
-											</div>
-										) : null}
-									</div>
+									{!roomJoined ? sessionInfoControl : null}
 								</div>
 							</div>
 						</div>
@@ -326,7 +286,19 @@ export function ProductShell({
 								<ChevronDown size={12} />
 							</button>
 							{accessOpen ? (
-								<div className="pop" role="menu">
+								<div className="pop stt-caption-access-menu" role="menu">
+									<button
+										className="pop-item"
+										type="button"
+										role="menuitem"
+										onClick={() => openAccess(onOpenPlugin)}
+									>
+										<span className="pop-item-main">
+											<Captions size={14} />
+											<span>{t("appShell.floatingCaptionsPlugin")}</span>
+										</span>
+										<span className="pop-meta">.app · .exe</span>
+									</button>
 									<button
 										className="pop-item"
 										type="button"
@@ -334,30 +306,14 @@ export function ProductShell({
 										onClick={() => openAccess(onOpenQr)}
 									>
 										<span className="pop-item-main">
-											<span>{t("appShell.scanCaptions")}</span>
+											<QrCode size={14} />
+											<span>{t("appShell.scanToViewCaptions")}</span>
 										</span>
 										<span className="pop-meta">{t("appShell.mobileMeta")}</span>
 									</button>
 								</div>
 							) : null}
 						</div>
-
-						<button
-							className={
-								roomJoined
-									? "tool-btn icon-only stt-top-status__square-button"
-									: "tool-btn icon-only stt-top-status__square-button hidden"
-							}
-							type="button"
-							aria-label={
-								sidePanelVisible
-									? t("appShell.hideSidebar")
-									: t("appShell.showSidebar")
-							}
-							onClick={onSidePanelToggle}
-						>
-							<PanelRight size={16} />
-						</button>
 
 						<LocaleSwitchMenu
 							buttonClassName="stt-topbar-locale-btn stt-top-status__square-button"
@@ -390,7 +346,23 @@ export function ProductShell({
 								{avatarDisplayText}
 							</button>
 							{avatarOpen ? (
-								<div className="pop right" role="menu">
+								<div className="pop right stt-avatar-menu" role="menu">
+									{onOpenPreset && (
+										<button
+											className="pop-item"
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setAvatarOpen(false);
+												onOpenPreset();
+											}}
+										>
+											<span className="pop-item-main">
+												<Settings2 size={14} />
+												<span>{t("appShell.preset")}</span>
+											</span>
+										</button>
+									)}
 									<button
 										className="pop-item"
 										type="button"
@@ -438,10 +410,59 @@ export function ProductShell({
 
 				<div className={sidePanelVisible ? "layout" : "layout panel-hidden"}>
 					<section className="stage-area">
+						{roomJoined ? (
+							<div className="stage-room-info">{sessionInfoControl}</div>
+						) : null}
 						{stage}
 						{dock}
 					</section>
-					<aside className="side-area">{side}</aside>
+					<aside
+						className="side-area"
+						aria-hidden={!sidePanelVisible}
+						inert={!sidePanelVisible}
+					>
+						{sidePanelVisible ? (
+							<div className="sidebar-collapse">
+								<button
+									className={
+										roomJoined
+											? "tool-btn icon-only stt-top-status__square-button"
+											: "tool-btn icon-only stt-top-status__square-button hidden"
+									}
+									type="button"
+									aria-label={
+										sidePanelVisible
+											? t("appShell.hideSidebar")
+											: t("appShell.showSidebar")
+									}
+									onClick={onSidePanelToggle}
+								>
+									<PanelRight size={16} />
+								</button>
+							</div>
+						) : null}
+						{side}
+					</aside>
+					{!sidePanelVisible ? (
+						<div className="sidebar-expand">
+							<button
+								className={
+									roomJoined
+										? "tool-btn icon-only stt-top-status__square-button"
+										: "tool-btn icon-only stt-top-status__square-button hidden"
+								}
+								type="button"
+								aria-label={
+									sidePanelVisible
+										? t("appShell.hideSidebar")
+										: t("appShell.showSidebar")
+								}
+								onClick={onSidePanelToggle}
+							>
+								<PanelRight size={16} />
+							</button>
+						</div>
+					) : null}
 				</div>
 			</section>
 

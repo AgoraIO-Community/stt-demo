@@ -7,10 +7,13 @@ A locally runnable real-time transcription and translation demo. It defaults to 
 ```bash
 bun install --frozen-lockfile
 cp env.example .env
+# Set your RTC/STT and RTM credentials and both signing secrets in .env.
 bun run dev:web
 ```
 
 Open <http://localhost:3000>. Leaving all SSO provider variables empty enables guest mode. You must still configure `AUTH_SESSION_SECRET`, the RTC App ID, and the mobile viewer signing secret.
+
+The avatar menu offers an optional RTC/STT project preset. Set all three server-side STT_VENDOR_QX variables in your .env file to use it. RTM continues to use the default messaging project.
 
 ## Optional SSO
 
@@ -29,7 +32,7 @@ SSO_OPEN_API_BASE_URL="https://sso-open.agora.io"
 ```bash
 bun run dev:web
 bun run build:web
-bun run test:web
+bun run check:web
 ```
 
 ## Configuration reference
@@ -43,9 +46,8 @@ bun run test:web
 | `VITE_AGORA_RTM_APP_ID` | RTM App ID; it may use the same project as RTC. |
 | `AGORA_RTM_APP_CERTIFICATE` | RTM App Certificate; when configured, the server generates dynamic tokens. Leave it empty to use App ID mode. |
 | `AGORA_STT_REST_BASE_URL` | STT REST API endpoint for this edition. |
-| `AGORA_STT_ALLOWED_BASE_URLS` | Additional STT REST Base URLs allowed by exact match, comma-separated; only trailing slashes are ignored. |
 | `MOBILE_VIEWER_TOKEN_SECRET` | Server-side signing secret for mobile viewer tokens. |
-| `AGORA_STT_CAPTION_*` | Optional VTT object-storage configuration; leave all empty to disable VTT downloads. |
+| `AGORA_STT_CAPTION_*` | Optional storage for archiving VTT files in your own bucket. |
 
 ## Security
 
@@ -70,13 +72,28 @@ This project is licensed under the [Apache License 2.0](LICENSE).
 - `biome.json`
 - `bun.lock`
 - `package.json`
+- `shared/captions`
+- `apps/web/bun.lock`
 - `apps/web/package.json`
 - `apps/web/server.mjs`
 - `apps/web/tsconfig.json`
 - `apps/web/vite.config.ts`
 - `apps/web/public`
 - `apps/web/src`
+- `apps/caption-viewer-desktop/branding.cjs`
+- `apps/caption-viewer-desktop/branding.d.cts`
+- `apps/caption-viewer-desktop/edition.json`
+- `apps/caption-viewer-desktop/electron-builder.config.cjs`
+- `apps/caption-viewer-desktop/index.html`
+- `apps/caption-viewer-desktop/package.json`
 - `apps/caption-viewer-desktop/README.md`
+- `apps/caption-viewer-desktop/tsconfig.json`
+- `apps/caption-viewer-desktop/vite.main.config.ts`
+- `apps/caption-viewer-desktop/vite.preload.config.ts`
+- `apps/caption-viewer-desktop/vite.renderer.config.ts`
+- `apps/caption-viewer-desktop/build`
+- `apps/caption-viewer-desktop/src`
+- `apps/caption-viewer-desktop/scripts`
 - `README.md`
 - `env.example`
 

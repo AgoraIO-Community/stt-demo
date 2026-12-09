@@ -1,6 +1,6 @@
+import { ApiError } from "#/lib/stt-group/client/api";
 import { API_SSO_LOGIN, API_SSO_LOGOUT, API_SSO_USER_INFO } from "./constants";
 import { parseRemoteResponse } from "./schemas";
-import { ApiError } from "#/lib/stt-group/client/api";
 
 export const fetchSsoUserInfo = async () => {
 	const response = await fetch(API_SSO_USER_INFO, { method: "GET" });

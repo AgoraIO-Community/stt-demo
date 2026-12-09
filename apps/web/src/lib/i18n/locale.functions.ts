@@ -11,9 +11,8 @@ export const getInitialLocale = createServerFn({ method: "GET" }).handler(
 );
 
 export const updateLocale = createServerFn({ method: "POST" })
-	.inputValidator((data: { locale: ProductLocale }) => data)
+	.validator((data: { locale: ProductLocale }) => data)
 	.handler(async ({ data }) => {
 		setResponseHeader("Set-Cookie", buildLocaleSetCookieHeader(data.locale));
 		return { locale: data.locale };
 	});
-

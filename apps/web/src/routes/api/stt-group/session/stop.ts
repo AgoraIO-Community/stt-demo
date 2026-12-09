@@ -3,6 +3,7 @@ import {
 	assertControllerCanStop,
 	type SttSessionStopRequest,
 } from "#/lib/stt-group";
+import { getSttProjectConfig } from "#/lib/stt-group/server/projects";
 import { stopSttSession } from "#/lib/stt-group/server/stt-rest";
 
 export const Route = createFileRoute("/api/stt-group/session/stop")({
@@ -24,7 +25,10 @@ export const Route = createFileRoute("/api/stt-group/session/stop")({
 						roomControllerUserId: body.roomControllerUserId ?? "",
 					});
 
-					const result = await stopSttSession(body.agentId);
+					const result = await stopSttSession(
+						body.agentId,
+						getSttProjectConfig(body.rtcEnvironment),
+					);
 					return Response.json(result);
 				} catch (error) {
 					return Response.json(

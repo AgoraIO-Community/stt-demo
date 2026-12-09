@@ -19,3 +19,17 @@ body {
   margin: 0;
   overflow-x: hidden;
 }
+
+/* Fixed mobile viewer entry shares the viewer's dark, readable surface. */
+.mobile-room-entry { min-height: 100dvh; display: grid; place-items: center; padding: 24px 20px; background: #080c14; color: #f1f5f9; }
+.mobile-room-card { width: min(100%, 400px); padding: 28px 24px; border: 1px solid #263244; border-radius: 20px; background: #101722; }
+.mobile-room-card h1 { margin: 8px 0 12px; font-size: 28px; font-weight: 650; }
+.mobile-room-card p { color: #aebccc; line-height: 1.65; }
+.mobile-room-card .mobile-room-eyebrow { color: #76d9f4; font-size: 13px; }
+.mobile-room-card form { display: grid; gap: 12px; margin-top: 28px; }
+.mobile-room-card label { font-size: 14px; }
+.mobile-room-card input { min-width: 0; width: 100%; padding: 13px 14px; border: 1px solid #3d4c60; border-radius: 10px; background: #080c14; color: #f1f5f9; font-size: 16px; }
+.mobile-room-card input:focus-visible { outline: 2px solid #76d9f4; outline-offset: 2px; }
+.mobile-room-card button { min-height: 48px; margin-top: 4px; border: 0; border-radius: 10px; background: #76d9f4; color: #08121c; font-size: 16px; font-weight: 650; }
+.mobile-room-card button:disabled { opacity: .6; }
+.mobile-room-card [role="alert"] { margin: 0; color: #ffaaaa; font-size: 13px; }

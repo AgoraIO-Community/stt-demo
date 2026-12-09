@@ -9,4 +9,3 @@ export type TranslationValue =
 export type MessageTree = {
 	[key: string]: MessageTree | TranslationValue;
 };
-

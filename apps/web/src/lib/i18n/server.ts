@@ -42,4 +42,3 @@ export const resolveRequestLocale = ({
 	getLocaleCookieFromRequest(request) ??
 	resolveEnvironmentDefaultLocale(env.VITE_LOCALE) ??
 	DEFAULT_FALLBACK_LOCALE;
-

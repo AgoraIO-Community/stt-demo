@@ -1,4 +1,4 @@
-import type { SubtitleRenderMode } from "#/lib/developer-mode/types";
+import type { SubtitleRenderMode } from "#/lib/stt-group/caption-types";
 import type {
 	DecodedSttTextMessage,
 	SubtitleLine,
@@ -383,11 +383,21 @@ const reduceSubtitleMessageAppend = (
 		if (!stableWord || !tailWord) {
 			return applySingleMessageFallback(lines, message, now);
 		}
-		const stableLine = toSourceFragment(message, stableWord, now);
-		const tailLine = toSourceFragment(message, tailWord, now);
-		if (!stableLine || !tailLine) {
+		const rawStableLine = toSourceFragment(message, stableWord, now);
+		const rawTailLine = toSourceFragment(message, tailWord, now);
+		if (!rawStableLine || !rawTailLine) {
 			return applySingleMessageFallback(lines, message, now);
 		}
+		const stableLine = mergeSourceUpdateIntoExistingLine({
+			existingLine: lines.find((line) => line.id === rawStableLine.id),
+			nextLine: rawStableLine,
+			fragmentKey: rawStableLine.id,
+		});
+		const tailLine = mergeSourceUpdateIntoExistingLine({
+			existingLine: lines.find((line) => line.id === rawTailLine.id),
+			nextLine: rawTailLine,
+			fragmentKey: rawTailLine.id,
+		});
 
 		let next = upsertLineById(lines, stableLine);
 		next = upsertLineById(next, tailLine);
@@ -993,20 +1003,24 @@ const projectAlignedCurrentLine = (lines: SubtitleLine[]) => {
 	return lines.at(-1);
 };
 
-const projectAlignedHistoryLines = (lines: SubtitleLine[]) => {
+const projectAlignedHistoryLines = (
+	lines: SubtitleLine[],
+	historyLimit = 8,
+) => {
 	const currentLine = projectAlignedCurrentLine(lines);
 	return lines
 		.filter((line) => line.id !== currentLine?.id)
 		.map((line) => getAlignedHistoryLine(lines, line))
 		.filter((line): line is SubtitleLine => line !== null)
 		.sort((left, right) => left.updatedAt - right.updatedAt)
-		.slice(-8);
+		.slice(-historyLimit);
 };
 
 export const projectAppendHistoryEntries = (
 	lines: SubtitleLine[],
 	displayMode: "both" | "source" | "target",
 	activeTargetLanguage: string,
+	historyLimit = 8,
 ) => {
 	const currentLine = lines.at(-1);
 	const currentSentenceId = currentLine
@@ -1071,7 +1085,7 @@ export const projectAppendHistoryEntries = (
 
 	return [...historyBySentenceId.values()]
 		.sort((left, right) => left.updatedAt - right.updatedAt)
-		.slice(-8);
+		.slice(-historyLimit);
 };
 
 export const projectSubtitleHistoryLines = (
@@ -1126,4 +1140,157 @@ export const projectSubtitleCurrentLine = (
 		}
 	}
 	return lines.at(-1);
+};
+
+export const projectSubtitleDisplayLines = (
+	lines: SubtitleLine[],
+	subtitleRenderMode: SubtitleRenderMode = "append",
+): SubtitleLine[] => {
+	if (subtitleRenderMode === "aligned") {
+		const fragmentOwners = new Map<string, number>();
+		lines.forEach((line, index) => {
+			for (const fragment of line.sourceFragments ?? []) {
+				fragmentOwners.set(`${line.speakerUid}:${fragment.fragmentKey}`, index);
+			}
+		});
+		return lines.flatMap((line, index) => {
+			const sourceFragments = (line.sourceFragments ?? []).filter(
+				(fragment) =>
+					fragmentOwners.get(`${line.speakerUid}:${fragment.fragmentKey}`) ===
+					index,
+			);
+			if (sourceFragments.length === (line.sourceFragments?.length ?? 0))
+				return [line];
+			if (!sourceFragments.length) return [];
+			const fragmentKeys = new Set(
+				sourceFragments.map((fragment) => fragment.fragmentKey),
+			);
+			const targetTexts = { ...line.targetTexts };
+			const targetTextFragments = { ...line.targetTextFragments };
+			for (const [language, fragments] of Object.entries(targetTextFragments)) {
+				const pairedFragments = fragments.filter((fragment) =>
+					fragmentKeys.has(fragment.fragmentKey),
+				);
+				if (pairedFragments.length) {
+					targetTextFragments[language] = pairedFragments;
+					targetTexts[language] = joinTextFragments(pairedFragments);
+				} else {
+					delete targetTextFragments[language];
+					delete targetTexts[language];
+				}
+			}
+			return [
+				{
+					...line,
+					sourceText: sourceFragments.map((fragment) => fragment.text).join(""),
+					sourceFragments,
+					targetTexts,
+					targetTextFragments,
+					isFinal:
+						sourceFragments.every((fragment) => fragment.isFinal) &&
+						Object.values(targetTextFragments).every((fragments) =>
+							fragments.every((fragment) => fragment.isFinal),
+						),
+				},
+			];
+		});
+	}
+	const bySentence = new Map<string, SubtitleLine>();
+	const byFragment = new Map(
+		lines.map((line) => [`${line.speakerUid}:${line.id}`, line]),
+	);
+	const coveredFragments = new Set(
+		lines.flatMap((line) =>
+			(line.sourceFragments?.length ?? 0) > 1
+				? (line.sourceFragments ?? []).map(
+						(fragment) => `${line.speakerUid}:${fragment.fragmentKey}`,
+					)
+				: [],
+		),
+	);
+	for (const line of lines) {
+		const key = `${line.speakerUid}:${getResolvedSentenceId(line)}`;
+		const previous = bySentence.get(key);
+		bySentence.set(key, {
+			...line,
+			targetTexts: { ...previous?.targetTexts, ...line.targetTexts },
+			targetTextFragments: {
+				...previous?.targetTextFragments,
+				...line.targetTextFragments,
+			},
+		});
+	}
+	return [...bySentence.values()]
+		.filter(
+			(line) =>
+				(line.sourceFragments?.length ?? 0) > 1 ||
+				!coveredFragments.has(`${line.speakerUid}:${line.id}`),
+		)
+		.map((line) => {
+			const sources = (line.sourceFragments ?? []).map((fragment) => ({
+				fragment,
+				owner: byFragment.get(`${line.speakerUid}:${fragment.fragmentKey}`),
+			}));
+			const languages = new Set([
+				...Object.keys(line.targetTexts),
+				...sources.flatMap(({ owner }) =>
+					Object.keys(owner?.targetTexts ?? {}),
+				),
+			]);
+			const targetTexts = { ...line.targetTexts };
+			const targetTextFragments = { ...line.targetTextFragments };
+			for (const language of languages) {
+				const fragments = sources
+					.map(
+						({ fragment, owner }) =>
+							owner?.targetTextFragments?.[language]?.find(
+								(item) => item.fragmentKey === fragment.fragmentKey,
+							) ??
+							line.targetTextFragments?.[language]?.find(
+								(item) => item.fragmentKey === fragment.fragmentKey,
+							),
+					)
+					.filter((fragment): fragment is SubtitleLineTranslationFragment =>
+						Boolean(fragment),
+					);
+				if (fragments.length) {
+					targetTextFragments[language] = fragments;
+					targetTexts[language] = joinTextFragments(fragments);
+				}
+			}
+			return {
+				...line,
+				id: line.sentenceId
+					? `sentence:${line.speakerUid}:${line.sentenceId}`
+					: line.id,
+				targetTexts,
+				targetTextFragments,
+			};
+		});
+};
+
+export const projectPluginSubtitleLines = (
+	lines: SubtitleLine[],
+	subtitleRenderMode: SubtitleRenderMode,
+	targetLanguages: string[],
+) => {
+	const configuredTargetLanguages = new Set(targetLanguages);
+	// The plugin is a live viewer of the same content as Web. History projection
+	// discards non-final translations after a newer source sentence arrives.
+	return projectSubtitleDisplayLines(lines, subtitleRenderMode).map((line) => ({
+		...line,
+		id: line.sentenceId ? `sentence:${line.sentenceId}` : line.id,
+		targetTexts: Object.fromEntries(
+			Object.entries(line.targetTexts).filter(([language]) =>
+				configuredTargetLanguages.has(language),
+			),
+		),
+		targetTextFragments: line.targetTextFragments
+			? Object.fromEntries(
+					Object.entries(line.targetTextFragments).filter(([language]) =>
+						configuredTargetLanguages.has(language),
+					),
+				)
+			: undefined,
+	}));
 };

@@ -28,4 +28,3 @@ const collectMessageKeys = (
 
 export const getMessageKeys = (locale: ProductLocale) =>
 	collectMessageKeys(MESSAGE_CATALOGS[locale]);
-

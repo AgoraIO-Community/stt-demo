@@ -22,9 +22,11 @@ export type BrandSettings = {
 };
 
 export const DEFAULT_BRAND_SETTINGS: BrandSettings = {
-	productName: "声网实时转录翻译",
+	productName: "STT & 同声传译",
 	logoAsset: null,
 };
+
+const LEGACY_DEFAULT_BRAND_NAMES = ["声网实时转录翻译"] as const;
 
 export const getDefaultBrandSettings = (
 	locale: ProductLocale,
@@ -44,6 +46,7 @@ const normalizeBrandName = (value: string) => {
 	const isBuiltInName = [
 		DEFAULT_BRAND_SETTINGS.productName,
 		getDefaultBrandSettings("en-US").productName,
+		...LEGACY_DEFAULT_BRAND_NAMES,
 	].includes(trimmed);
 
 	return isBuiltInName ? trimmed : clampBrandName(trimmed);
@@ -95,6 +98,7 @@ export const readBrandSettings = (locale: ProductLocale = "zh-CN") => {
 		const usesRegionalDefaultName = [
 			DEFAULT_BRAND_SETTINGS.productName,
 			getDefaultBrandSettings("en-US").productName,
+			...LEGACY_DEFAULT_BRAND_NAMES,
 		].includes(stored.productName);
 
 		return stored.logoAsset === null && usesRegionalDefaultName

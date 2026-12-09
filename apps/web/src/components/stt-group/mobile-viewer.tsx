@@ -1,22 +1,23 @@
-import type { SubtitleRenderMode } from "#/lib/developer-mode/types";
-import { useT } from "#/lib/i18n";
+import { useServerFn } from "@tanstack/react-start";
+import { ChevronRight } from "lucide-react";
+import * as React from "react";
+import { updateLocale, useLocale, useT } from "#/lib/i18n";
+import type { SttRoomMember, SubtitleLine } from "#/lib/stt-group";
+import type { SubtitleRenderMode } from "#/lib/stt-group/caption-types";
 import {
-	getLanguageLabel,
-	projectAppendHistoryEntries,
-	projectSubtitleCurrentLine,
-	projectSubtitleHistoryLines,
-	type SttRoomMember,
-	type SubtitleLine,
-} from "#/lib/stt-group";
-import { LocaleSwitchMenu } from "./locale-switch-menu";
-
+	nativeLanguageName,
+	trackViewerAction,
+	VIEWER_RESOURCES,
+} from "#/lib/stt-group/viewer-resources";
+import { LiveSubtitleList } from "./live-subtitle-list";
+import { MobileSheet } from "./mobile-sheet";
 export type MobileViewerState =
 	| "connecting"
 	| "live"
+	| "reconnecting"
 	| "expired"
 	| "ended"
 	| "error";
-
 export type MobileViewerProps = {
 	state: MobileViewerState;
 	errorMessage?: string;
@@ -33,14 +34,10 @@ export type MobileViewerProps = {
 	activeTargetLanguage: string;
 	onActiveTargetLanguageChange: (language: string) => void;
 };
-
 export function MobileViewer({
 	state,
 	errorMessage,
 	channelName,
-	brandName,
-	brandLogoUrl,
-	sourceLanguages,
 	targetLanguages,
 	subtitleRenderMode,
 	lines,
@@ -51,302 +48,249 @@ export function MobileViewer({
 	onActiveTargetLanguageChange,
 }: MobileViewerProps) {
 	const t = useT();
-	const currentLine = projectSubtitleCurrentLine(lines, subtitleRenderMode);
-	const showSource = displayMode === "both" || displayMode === "source";
-	const showTarget = displayMode === "both" || displayMode === "target";
-	const isAlignedMode = subtitleRenderMode === "aligned";
-	const resolvedActiveTargetLanguage = targetLanguages.includes(
-		activeTargetLanguage,
-	)
-		? activeTargetLanguage
-		: (targetLanguages[0] ?? activeTargetLanguage);
-	const visibleTargetLanguages = resolvedActiveTargetLanguage
-		? [resolvedActiveTargetLanguage]
-		: [];
-	const history = (
-		subtitleRenderMode === "aligned"
-			? projectSubtitleHistoryLines(lines, subtitleRenderMode)
-			: projectAppendHistoryEntries(
-					lines,
-					displayMode,
-					resolvedActiveTargetLanguage,
-				)
-	)
-		.slice(-12)
-		.reverse();
-	const sourceLabel = sourceLanguages.map(getLanguageLabel).join(", ");
-	const targetLabel = targetLanguages.map(getLanguageLabel).join(", ");
-	const resolveSpeakerName = (speakerUid: string) => {
-		const member = members.find(
-			(item) => item.rtcUid === speakerUid || item.userId === speakerUid,
-		);
-		return (
-			member?.displayName || `${t("common.selfAvatarFallback")} ${speakerUid}`
-		);
+	const { locale, setLocale } = useLocale();
+	const updateLocaleFn = useServerFn(updateLocale);
+	const [sheet, setSheet] = React.useState<
+		"display" | "language" | "more" | "resources" | null
+	>(null);
+	const [promotion, setPromotion] = React.useState(true);
+	const [localeError, setLocaleError] = React.useState("");
+	const changeLocale = async (next: "zh-CN" | "en-US") => {
+		try {
+			await updateLocaleFn({ data: { locale: next } });
+			setLocale(next);
+			document.documentElement.lang = next;
+			setLocaleError("");
+		} catch {
+			setLocaleError(t("mobile.localeFailed"));
+		}
 	};
-
-	if (state === "connecting") {
-		return (
-			<main className="mobile-viewer-page mobile-viewer-page--status">
-				<div className="mobile-viewer-status">
-					<p>{t("mobile.kicker")}</p>
-					<strong>{t("mobile.connecting")}</strong>
-				</div>
-			</main>
+	const modeLabel = (mode: "both" | "source" | "target") =>
+		t(
+			mode === "both"
+				? "mobile.displayModeBoth"
+				: mode === "source"
+					? "mobile.displayModeSource"
+					: "mobile.displayModeTarget",
 		);
-	}
-
-	if (state === "expired") {
-		return (
-			<main className="mobile-viewer-page mobile-viewer-page--status">
-				<div className="mobile-viewer-status">
-					<p>{t("mobile.kicker")}</p>
-					<strong>{t("mobile.expired")}</strong>
-				</div>
-			</main>
-		);
-	}
-
-	if (state === "ended") {
-		return (
-			<main className="mobile-viewer-page mobile-viewer-page--status">
-				<div className="mobile-viewer-status">
-					<p>{t("mobile.kicker")}</p>
-					<strong>{t("mobile.ended")}</strong>
-				</div>
-			</main>
-		);
-	}
-
-	if (state === "error") {
-		return (
-			<main className="mobile-viewer-page mobile-viewer-page--status">
-				<div className="mobile-viewer-status">
-					<p>{t("mobile.kicker")}</p>
-					<strong>
-						{errorMessage ?? t("errors.mobileViewerConnectFailed")}
-					</strong>
-				</div>
-			</main>
-		);
-	}
-
+	const active = targetLanguages.includes(activeTargetLanguage)
+		? activeTargetLanguage
+		: (targetLanguages[0] ?? "");
+	const terminal = state !== "live" && state !== "reconnecting";
+	const openResources = () => {
+		trackViewerAction("promotion_open");
+		setSheet("resources");
+	};
 	return (
 		<main className="mobile-viewer-page">
-			<div className="mobile-viewer-sticky-top">
-				<header className="mobile-viewer-header">
-					<div className="mobile-viewer-header-row">
-						<div className="mobile-viewer-brand">
-							{brandLogoUrl ? (
-								<img
-									src={brandLogoUrl}
-									alt=""
-									className="mobile-viewer-brand-logo"
-								/>
-							) : null}
-							<strong>{brandName || t("landing.brand")}</strong>
-						</div>
-						<LocaleSwitchMenu
-							buttonClassName="icon-btn mobile-viewer-locale-btn"
-							menuClassName="pop right mobile-viewer-locale-pop"
-						/>
-					</div>
-					<div className="mobile-viewer-meta">
-						<p className="mobile-viewer-kicker">{t("mobile.kicker")}</p>
-						<div className="mobile-viewer-room">
-							{t("mobile.roomLabel")} · {channelName}
-						</div>
-					</div>
-					<div className="mobile-viewer-languages">
-						{sourceLabel} → {targetLabel}
-					</div>
-				</header>
-
-				<fieldset
-					className="mobile-viewer-display-modes"
-					aria-label={t("mobile.displayModeLabel")}
-				>
+			<header className="mobile-topbar">
+				<img className="irte-wordmark" src="/irte-logo.svg" alt="iRTE 2026" />
+				<div>
 					<button
 						type="button"
-						aria-pressed={displayMode === "both"}
-						onClick={() => onDisplayModeChange("both")}
+						aria-label={t("mobile.switchLocale")}
+						onClick={() =>
+							void changeLocale(locale === "zh-CN" ? "en-US" : "zh-CN")
+						}
 					>
-						{t("mobile.displayModeBoth")}
+						{locale === "zh-CN" ? "EN" : "中"}
 					</button>
 					<button
 						type="button"
-						aria-pressed={displayMode === "source"}
-						onClick={() => onDisplayModeChange("source")}
+						aria-label={t("mobile.more")}
+						onClick={() => setSheet("more")}
 					>
-						{t("mobile.displayModeSource")}
+						···
 					</button>
-					<button
-						type="button"
-						aria-pressed={displayMode === "target"}
-						onClick={() => onDisplayModeChange("target")}
-					>
-						{t("mobile.displayModeTarget")}
-					</button>
-				</fieldset>
-
-				{targetLanguages.length > 1 ? (
-					<fieldset
-						className="mobile-viewer-target-languages"
-						aria-label={t("stage.targetLanguage")}
-					>
-						{targetLanguages.map((language) => (
+				</div>
+			</header>
+			{localeError ? <p role="alert">{localeError}</p> : null}
+			{terminal ? (
+				<section className="mobile-viewer-status" aria-live="polite">
+					<h1>
+						{state === "connecting"
+							? t("mobile.connecting")
+							: state === "expired"
+								? t("mobile.expired")
+								: state === "ended"
+									? t("mobile.ended")
+									: (errorMessage ?? t("errors.mobileViewerConnectFailed"))}
+					</h1>
+					<p>
+						{state === "connecting"
+							? t("mobile.loadingHint")
+							: channelName && state !== "expired"
+								? t("mobile.autoReconnectHint")
+								: t("mobile.scanAgain")}
+					</p>
+				</section>
+			) : (
+				<>
+					{state === "reconnecting" ? (
+						<output className="mobile-reconnecting">
+							{t("mobile.reconnecting")}
+						</output>
+					) : null}
+					<LiveSubtitleList
+						lines={lines}
+						members={members}
+						displayMode={
+							displayMode === "target" && !targetLanguages.length
+								? "source"
+								: displayMode
+						}
+						activeTargetLanguage={active}
+						subtitleRenderMode={subtitleRenderMode}
+					/>
+					<footer className="mobile-bottom">
+						{promotion ? (
+							<div className="mobile-promotion">
+								<button type="button" onClick={openResources}>
+									{t("mobile.promotionBrand")}{" "}
+									<span>{t("mobile.explore")} ↗</span>
+								</button>
+								<button
+									type="button"
+									aria-label={t("mobile.hidePromotion")}
+									onClick={() => {
+										setPromotion(false);
+										trackViewerAction("promotion_close");
+									}}
+								>
+									×
+								</button>
+							</div>
+						) : (
 							<button
-								key={language}
+								className="mobile-promotion-restore"
 								type="button"
-								aria-pressed={resolvedActiveTargetLanguage === language}
-								onClick={() => onActiveTargetLanguageChange(language)}
+								aria-label={t("mobile.restorePromotion")}
+								onClick={() => {
+									setPromotion(true);
+									trackViewerAction("promotion_restore");
+								}}
 							>
-								{getLanguageLabel(language)}
+								↗
 							</button>
-						))}
-					</fieldset>
-				) : null}
-
-				<section className="mobile-viewer-current">
-					{currentLine ? (
-						<p className="mobile-viewer-speaker">
-							{resolveSpeakerName(currentLine.speakerUid)}
-						</p>
+						)}
+						<nav
+							className="mobile-controls"
+							aria-label={t("mobile.displayModeLabel")}
+						>
+							<button type="button" onClick={() => setSheet("display")}>
+								{t("mobile.show")} <strong>{modeLabel(displayMode)}</strong>
+							</button>
+							<button
+								type="button"
+								disabled={!targetLanguages.length}
+								title={
+									!targetLanguages.length
+										? t("mobile.noTranslation")
+										: undefined
+								}
+								onClick={() => setSheet("language")}
+							>
+								{t("mobile.translateTo")}{" "}
+								<strong>
+									{active
+										? nativeLanguageName(active)
+										: t("mobile.noTranslation")}
+								</strong>
+							</button>
+						</nav>
+					</footer>
+				</>
+			)}
+			{sheet ? (
+				<MobileSheet
+					title={t(`mobile.sheet${sheet[0]?.toUpperCase()}${sheet.slice(1)}`)}
+					onClose={() => setSheet(null)}
+				>
+					{sheet === "display" ? (
+						<div className="mobile-sheet-options">
+							{(["both", "source", "target"] as const).map((mode) => (
+								<button
+									type="button"
+									key={mode}
+									aria-pressed={displayMode === mode}
+									disabled={mode === "target" && !targetLanguages.length}
+									onClick={() => {
+										onDisplayModeChange(mode);
+										setSheet(null);
+									}}
+								>
+									{modeLabel(mode)} {displayMode === mode ? "✓" : ""}
+								</button>
+							))}
+							{!targetLanguages.length ? (
+								<p>{t("mobile.noTranslation")}</p>
+							) : null}
+						</div>
 					) : null}
-					{showSource ? (
-						<h1 className="mobile-viewer-source">
-							{currentLine?.sourceFragments?.length && isAlignedMode ? (
-								<>
-									{currentLine.sourceFragments.map((fragment) => (
-										<span
-											key={fragment.fragmentKey}
-											className={
-												fragment.isFinal
-													? "utt-fragment-final"
-													: "utt-fragment-tail"
-											}
-										>
-											{fragment.text}
-										</span>
-									))}
-									{currentLine.sourceFragments.at(-1)?.isFinal ? null : (
-										<output
-											className="dots-pending dots-pending-inline"
-											aria-label={t("stage.waitingSourceTail")}
-										>
-											<span />
-											<span />
-											<span />
-										</output>
-									)}
-								</>
-							) : currentLine?.sourceText ? (
-								currentLine.sourceText
-							) : (
-								t("mobile.waitingSource")
-							)}
-						</h1>
-					) : null}
-					{showTarget ? (
-						<div className="mobile-viewer-target">
-							{visibleTargetLanguages.map((language) => (
-								<p key={language}>
-									{isAlignedMode &&
-									currentLine?.targetTextFragments?.[language]?.length ? (
-										<>
-											{currentLine.targetTextFragments[language]?.map(
-												(fragment) => (
-													<span
-														key={fragment.fragmentKey}
-														className={
-															fragment.isFinal
-																? "utt-fragment-final"
-																: "utt-fragment-tail"
-														}
-													>
-														{fragment.text}
-													</span>
-												),
-											)}
-											{currentLine.targetTextFragments[language]?.at(-1)
-												?.isFinal ? null : (
-												<output
-													className="dots-pending dots-pending-inline"
-													aria-label={t("stage.waitingTranslation", {
-														language: getLanguageLabel(language),
-													})}
-												>
-													<span />
-													<span />
-													<span />
-												</output>
-											)}
-										</>
-									) : isAlignedMode ? (
-										(currentLine?.targetTexts[language] ?? "")
-									) : (
-										(currentLine?.targetTexts[language] ??
-										t("mobile.waitingTarget"))
-									)}
-								</p>
+					{sheet === "language" ? (
+						<div className="mobile-sheet-options">
+							{targetLanguages.map((language) => (
+								<button
+									type="button"
+									key={language}
+									aria-pressed={active === language}
+									onClick={() => {
+										onActiveTargetLanguageChange(language);
+										setSheet(null);
+									}}
+								>
+									{nativeLanguageName(language)}{" "}
+									{active === language ? "✓" : ""}
+								</button>
 							))}
 						</div>
 					) : null}
-				</section>
-			</div>
-
-			<section className="mobile-viewer-history">
-				{history.map((line) => (
-					<article key={line.id} className="mobile-viewer-history-item">
-						<p className="mobile-viewer-history-speaker">
-							{resolveSpeakerName(line.speakerUid)}
-						</p>
-						{showSource && line.sourceText ? (
-							<p>
-								{line.sourceFragments?.length
-									? line.sourceFragments.map((fragment) => (
-											<span
-												key={fragment.fragmentKey}
-												className={
-													fragment.isFinal
-														? "utt-fragment-final"
-														: "utt-fragment-tail"
-												}
-											>
-												{fragment.text}
-											</span>
-										))
-									: line.sourceText}
-							</p>
-						) : null}
-						{showTarget
-							? visibleTargetLanguages.map((language) => {
-									const text = line.targetTexts[language];
-									return text ? (
-										<p key={language}>
-											{line.targetTextFragments?.[language]?.length
-												? line.targetTextFragments[language]?.map(
-														(fragment) => (
-															<span
-																key={fragment.fragmentKey}
-																className={
-																	fragment.isFinal
-																		? "utt-fragment-final"
-																		: "utt-fragment-tail"
-																}
-															>
-																{fragment.text}
-															</span>
-														),
-													)
-												: text}
-										</p>
-									) : null;
-								})
-							: null}
-					</article>
-				))}
-			</section>
+					{sheet === "more" ? (
+						<div className="mobile-more-list">
+							<button
+								className="mobile-more-row"
+								type="button"
+								aria-label={`${t("mobile.interfaceLanguage")} ${locale === "zh-CN" ? "中文" : "English"}`}
+								onClick={() =>
+									void changeLocale(locale === "zh-CN" ? "en-US" : "zh-CN")
+								}
+							>
+								<span>{t("mobile.interfaceLanguage")}</span>
+								<span className="mobile-more-row-value">
+									{locale === "zh-CN" ? "中文" : "English"}
+									<ChevronRight size={18} aria-hidden="true" />
+								</span>
+							</button>
+							<div className="mobile-more-row">
+								<span>{t("mobile.roomNumber")}</span>
+								<bdi className="mobile-more-row-value">
+									{channelName || "—"}
+								</bdi>
+							</div>
+						</div>
+					) : null}
+					{sheet === "resources" ? (
+						<div className="mobile-sheet-options">
+							{VIEWER_RESOURCES.map((resource) => (
+								<a
+									key={resource.id}
+									href={resource.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									onClick={() =>
+										trackViewerAction("resource_click", resource.id)
+									}
+								>
+									{t(
+										`mobile.resource${resource.id[0]?.toUpperCase()}${resource.id.slice(1)}`,
+									)}{" "}
+									↗
+								</a>
+							))}
+						</div>
+					) : null}
+				</MobileSheet>
+			) : null}
 		</main>
 	);
 }

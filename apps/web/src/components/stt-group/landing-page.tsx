@@ -4,6 +4,7 @@ import shengwangLogoUrl from "#/assets/agora-logo.svg";
 import agoraLogoUrl from "#/assets/agora-wordmark.svg";
 import { useDismissibleLayer } from "#/hooks/use-dismissible-layer";
 import { useLocale, useT } from "#/lib/i18n";
+import { VIEWER_RESOURCES } from "#/lib/stt-group/viewer-resources";
 import { LocaleSwitchMenu } from "./locale-switch-menu";
 
 const waveKeys = [
@@ -46,7 +47,33 @@ export function LandingPage({
 		open: avatarOpen,
 		onDismiss: () => setAvatarOpen(false),
 	});
+	const snippetVariants = [
+		{
+			line1: t("landing.snippetOriginalLine1"),
+			line2: t("landing.snippetOriginalLine2"),
+			translation: t("landing.snippetTranslation"),
+		},
+		{
+			line1: t("landing.snippetAlternateLine1"),
+			line2: t("landing.snippetAlternateLine2"),
+			translation: t("landing.snippetAlternateTranslation"),
+		},
+		{
+			line1: t("landing.snippetSecondAlternateLine1"),
+			line2: t("landing.snippetSecondAlternateLine2"),
+			translation: t("landing.snippetSecondAlternateTranslation"),
+		},
+	];
+	const [activeSnippetIndex, setActiveSnippetIndex] = React.useState(0);
 
+	React.useEffect(() => {
+		const timer = window.setInterval(() => {
+			setActiveSnippetIndex(
+				(current) => (current + 1) % snippetVariants.length,
+			);
+		}, 5300);
+		return () => window.clearInterval(timer);
+	}, [snippetVariants.length]);
 	React.useEffect(() => {
 		if (
 			typeof window === "undefined" ||
@@ -173,7 +200,7 @@ export function LandingPage({
 									{avatarLabel ?? t("common.selfAvatarFallback")}
 								</button>
 								{avatarOpen ? (
-									<div className="pop right" role="menu">
+									<div className="pop right stt-avatar-menu" role="menu">
 										<button
 											className="pop-item"
 											type="button"
@@ -286,6 +313,27 @@ export function LandingPage({
 								</span>
 							</button>
 						</div>
+						<section
+							className="landing-services"
+							aria-label={t("landing.serviceAccess")}
+						>
+							<h2>{t("landing.serviceAccess")}</h2>
+							<div>
+								{VIEWER_RESOURCES.map((resource) => (
+									<a
+										key={resource.id}
+										href={resource.url}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										{t(
+											`mobile.resource${resource.id[0]?.toUpperCase()}${resource.id.slice(1)}`,
+										)}{" "}
+										↗
+									</a>
+								))}
+							</div>
+						</section>
 					</div>
 
 					<div className="land-visual" aria-hidden="true">
@@ -335,13 +383,24 @@ export function LandingPage({
 									</div>
 								</div>
 
-								<div className="snip-original">
-									{t("landing.snippetOriginalLine1")}
-									<br />
-									{t("landing.snippetOriginalLine2")}
-								</div>
-								<div className="snip-translation">
-									{t("landing.snippetTranslation")}
+								<div className="snip-copy-window">
+									<div className="snip-copy-fade">
+										{snippetVariants.map((snippet, index) => (
+											<div
+												className={`snip-copy-slide${index === activeSnippetIndex ? " is-visible" : ""}`}
+												key={snippet.line1}
+											>
+												<div className="snip-original">
+													{snippet.line1}
+													<br />
+													{snippet.line2}
+												</div>
+												<div className="snip-translation">
+													{snippet.translation}
+												</div>
+											</div>
+										))}
+									</div>
 								</div>
 							</div>
 

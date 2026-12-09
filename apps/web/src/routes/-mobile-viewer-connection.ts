@@ -1,6 +1,7 @@
 import type {
 	MobileViewerSessionResponse,
 	SttRoomMember,
+	SttRoomMetadata,
 } from "#/lib/stt-group";
 import {
 	requestMobileViewerRtmToken,
@@ -11,7 +12,7 @@ import type {
 	joinGroupRtcSession,
 } from "#/lib/stt-group/client/rtc-client";
 import type {
-	joinMobileViewerRtmSession,
+	joinMobileViewerRtmSession as JoinMobileViewerRtmSession,
 	MobileViewerRtmSession,
 } from "#/lib/stt-group/client/rtm-client";
 import type {
@@ -26,13 +27,16 @@ type ConnectMobileViewerDependencies = {
 		joinGroupRtcSession: typeof joinGroupRtcSession;
 	}>;
 	loadRtmClient: () => Promise<{
-		joinMobileViewerRtmSession: typeof joinMobileViewerRtmSession;
+		joinMobileViewerRtmSession: typeof JoinMobileViewerRtmSession;
 	}>;
 	onRtmError: (error: unknown) => void;
 };
 
 type ConnectMobileViewerInput = {
 	viewerToken: string;
+	onEnded?: () => void;
+	onMetadata?: (metadata: SttRoomMetadata) => void;
+	session?: MobileViewerSessionResponse;
 	onSubtitle: (
 		message: DecodedSttTextMessage,
 		sessionResponse: MobileViewerSessionResponse,
@@ -59,14 +63,19 @@ const defaultDependencies: ConnectMobileViewerDependencies = {
 
 export const connectMobileViewer = async ({
 	viewerToken,
+	onEnded,
+	onMetadata,
+	session,
 	onSubtitle,
 	onMembers,
 	dependencies,
 }: ConnectMobileViewerInput): Promise<MobileViewerConnection> => {
 	const deps = { ...defaultDependencies, ...dependencies };
-	const sessionResponse = await deps.requestMobileViewerSession({
-		viewerToken,
-	});
+	const sessionResponse =
+		session ??
+		(await deps.requestMobileViewerSession({
+			viewerToken,
+		}));
 	const { joinGroupRtcSession } = await deps.loadRtcClient();
 	const rtcSession = await joinGroupRtcSession({
 		appId: sessionResponse.appId,
@@ -82,7 +91,7 @@ export const connectMobileViewer = async ({
 	let rtmSession: MobileViewerRtmSession | null = null;
 	try {
 		const [{ joinMobileViewerRtmSession }, rtmToken]: [
-			{ joinMobileViewerRtmSession: typeof joinMobileViewerRtmSession },
+			{ joinMobileViewerRtmSession: typeof JoinMobileViewerRtmSession },
 			RtmTokenResponse,
 		] = await Promise.all([
 			deps.loadRtmClient(),
@@ -97,6 +106,8 @@ export const connectMobileViewer = async ({
 			token: rtmToken.token,
 			channelName: sessionResponse.channelName,
 			onMembers,
+			onEnded,
+			onMetadata,
 		});
 	} catch (error) {
 		onMembers([]);

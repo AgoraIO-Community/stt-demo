@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { getSttProjectConfig } from "#/lib/stt-group/server/projects";
 import { getSttSessionStatus } from "#/lib/stt-group/server/stt-rest";
 
 export const Route = createFileRoute("/api/stt-group/session/status")({
@@ -16,7 +17,14 @@ export const Route = createFileRoute("/api/stt-group/session/status")({
 						);
 					}
 
-					return Response.json(await getSttSessionStatus(agentId));
+					const rtcEnvironment =
+						url.searchParams.get("rtcEnvironment") ?? undefined;
+					return Response.json(
+						await getSttSessionStatus(
+							agentId,
+							getSttProjectConfig(rtcEnvironment),
+						),
+					);
 				} catch (error) {
 					return Response.json(
 						{

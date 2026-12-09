@@ -1,6 +1,5 @@
 import { v7 as uuidv7 } from "uuid";
 import type { LanguageCode, RecognitionMode } from "./languages";
-import type { SupportedSttVendor } from "./vendor-options";
 
 export const DEFAULT_STT_MAX_IDLE_TIME_SECONDS = 600;
 
@@ -8,6 +7,7 @@ export const AGORA_RTM_CHANNEL_TYPE = "MESSAGE";
 export const AGORA_RTM_STT_LOCK_NAME = "stt-session-control";
 export const AGORA_RTM_ADMISSION_LOCK_NAME = "stt-room-admission";
 export const AGORA_RTM_ROOM_METADATA_KEY = "sttRoom";
+export const AGORA_RTM_VIEWER_LINK_KEY = "sttViewerLink";
 export const AGORA_RTM_ADMISSION_METADATA_KEY = "sttRoomAdmission";
 
 export type SttRoomStatus = "end" | "starting" | "start" | "stopping" | "error";
@@ -24,9 +24,10 @@ export type SttRoomMetadata = {
 	subBotUid?: string;
 	pubBotUid?: string;
 	startedAt?: number;
-	experienceLimitRemoved?: boolean;
 	closeReason?: SttRoomCloseReason;
 	error?: string;
+	viewerDescriptor?: string;
+	rtcEnvironment?: string;
 };
 
 export type SttRoomAdmissionMetadata = {
@@ -41,13 +42,6 @@ export type SttRoomMember = {
 	isController?: boolean;
 };
 
-export type DeveloperModeRequestOverrides = {
-	applied?: boolean;
-	customAppId?: string;
-	requestBaseUrl?: string;
-	xServiceNamespace?: string;
-};
-
 export type SttSessionStartRequest = {
 	channelName: string;
 	controllerUserId: string;
@@ -55,9 +49,9 @@ export type SttSessionStartRequest = {
 	recognitionMode: RecognitionMode;
 	sourceLanguages: LanguageCode[];
 	targetLanguages: LanguageCode[];
-	enableJsonProtocol?: boolean;
-	sttVendor?: SupportedSttVendor;
-	developerOverrides?: DeveloperModeRequestOverrides;
+	keywords?: string[];
+	rtcEnvironment?: string;
+	viewerConfiguration?: import("./mobile-viewer").MobileViewerConfiguration;
 };
 
 export type SttSessionStartResponse = {
@@ -72,9 +66,11 @@ export type SttSessionStartResponse = {
 	subBotUid: string;
 	pubBotUid: string;
 	startedAt: number;
+	viewerDescriptor?: string;
 };
 
 export type SttSessionStopRequest = {
+	rtcEnvironment?: string;
 	agentId: string;
 	controllerUserId: string;
 	roomControllerUserId: string;
@@ -83,7 +79,7 @@ export type SttSessionStopRequest = {
 export type RtcTokenRequest = {
 	channelName: string;
 	uid: string;
-	developerOverrides?: DeveloperModeRequestOverrides;
+	rtcEnvironment?: string;
 };
 
 export type RtcTokenResponse = {
@@ -199,7 +195,9 @@ export const buildStartedRoomMetadata = (
 	subBotUid: response.subBotUid,
 	pubBotUid: response.pubBotUid,
 	startedAt: response.startedAt,
-	experienceLimitRemoved: false,
+	...(response.viewerDescriptor
+		? { viewerDescriptor: response.viewerDescriptor }
+		: {}),
 });
 
 export const parseRoomMetadata = (value: unknown): SttRoomMetadata => {

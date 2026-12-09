@@ -1,9 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { isValidChannelName, type RtcTokenRequest } from "#/lib/stt-group";
-import {
-	buildRtcTokenConfigWithOverrides,
-	parseDeveloperOverrides,
-} from "#/lib/stt-group/server/request-overrides";
+import { getRtcProjectConfig } from "#/lib/stt-group/server/projects";
 import { createRtcToken } from "#/lib/stt-group/server/tokens";
 
 export const Route = createFileRoute("/api/rtc/token")({
@@ -26,11 +23,7 @@ export const Route = createFileRoute("/api/rtc/token")({
 							{ status: 400 },
 						);
 					}
-					const overrides = parseDeveloperOverrides(body.developerOverrides);
-					const config = buildRtcTokenConfigWithOverrides(
-						process.env,
-						overrides,
-					);
+					const config = getRtcProjectConfig(body.rtcEnvironment);
 
 					return Response.json(
 						createRtcToken({

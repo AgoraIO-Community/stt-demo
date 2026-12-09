@@ -1,13 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import {
+	getKeywordsValidationMessage,
 	isValidChannelName,
 	type SttSessionStartRequest,
+	validateKeywordsValue,
 	validateLanguageSelection,
 } from "#/lib/stt-group";
-import {
-	buildSttServerConfigWithOverrides,
-	parseDeveloperOverrides,
-} from "#/lib/stt-group/server/request-overrides";
+import { getMobileViewerServerConfig } from "#/lib/stt-group/server/env";
+import { createMobileRoomDescriptor } from "#/lib/stt-group/server/mobile-viewer";
+import { getSttProjectConfig } from "#/lib/stt-group/server/projects";
 import { startSttSession } from "#/lib/stt-group/server/stt-rest";
 
 export const Route = createFileRoute("/api/stt-group/session/start")({
@@ -43,11 +44,18 @@ export const Route = createFileRoute("/api/stt-group/session/start")({
 							{ status: 400 },
 						);
 					}
-					const overrides = parseDeveloperOverrides(body.developerOverrides);
-					const config = buildSttServerConfigWithOverrides(
-						process.env,
-						overrides,
-					);
+					const keywordsValidation =
+						body.keywords === undefined
+							? undefined
+							: validateKeywordsValue(body.keywords);
+					if (keywordsValidation && !keywordsValidation.ok) {
+						throw new Error(
+							getKeywordsValidationMessage(keywordsValidation.code),
+						);
+					}
+					const config = getSttProjectConfig(body.rtcEnvironment);
+					getMobileViewerServerConfig();
+					const viewer = body.viewerConfiguration;
 
 					const result = await startSttSession(
 						{
@@ -57,13 +65,35 @@ export const Route = createFileRoute("/api/stt-group/session/start")({
 							recognitionMode: languageValidation.selection.recognitionMode,
 							sourceLanguages: languageValidation.selection.sourceLanguages,
 							targetLanguages: languageValidation.selection.targetLanguages,
-							enableJsonProtocol: body.enableJsonProtocol === true,
-							sttVendor: body.sttVendor,
+							keywords:
+								keywordsValidation?.ok === true
+									? keywordsValidation.keywords
+									: undefined,
 						},
 						config,
 					);
 
-					return Response.json(result);
+					const viewerDescriptor = createMobileRoomDescriptor({
+						appId: result.appId,
+						channelName: body.channelName,
+						sessionId: result.sessionId,
+						agentId: result.agentId,
+						pubBotUid: result.pubBotUid,
+						sourceLanguages: result.sourceLanguages,
+						targetLanguages: result.targetLanguages,
+						subtitleRenderMode: "append",
+						subtitleMessageFormat: "pb",
+						brandName:
+							typeof viewer?.brandName === "string"
+								? viewer.brandName.slice(0, 200)
+								: undefined,
+						brandLogoUrl:
+							typeof viewer?.brandLogoUrl === "string" &&
+							viewer.brandLogoUrl.length < 2000
+								? viewer.brandLogoUrl
+								: null,
+					});
+					return Response.json({ ...result, viewerDescriptor });
 				} catch (error) {
 					return Response.json(
 						{

@@ -22,6 +22,11 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "#/lib/stt-group";
 
+import {
+	MicrophoneDevicePicker,
+	type MicrophoneDevicePickerProps,
+} from "./microphone-device-picker";
+
 export type PrestartRecognitionMode = RecognitionMode | "auto";
 
 export type PrestartPanelProps = {
@@ -31,8 +36,6 @@ export type PrestartPanelProps = {
 	recognitionMode: PrestartRecognitionMode;
 	sourceLanguages: LanguageCode[];
 	targetLanguages: LanguageCode[];
-	microphoneDevices: Array<{ deviceId: string; label: string }>;
-	selectedMicrophoneDeviceId: string;
 	cameraDevices: Array<{ deviceId: string; label: string }>;
 	selectedCameraDeviceId: string;
 	subtitleDisplayMode: "both" | "source" | "target";
@@ -41,13 +44,17 @@ export type PrestartPanelProps = {
 	microphoneMuted: boolean;
 	cameraEnabled: boolean;
 	microphoneReady?: boolean;
+	microphoneControl?: MicrophoneDevicePickerProps;
+	mediaAudioEnabled?: boolean;
+	onMediaAudioEnabledChange?: (enabled: boolean) => void;
+	mediaBusy?: boolean;
+	mediaError?: string | null;
 	onChannelNameChange: (value: string) => void;
 	onNicknameChange: (value: string) => void;
 	onRecognitionModeChange: (value: PrestartRecognitionMode) => void;
 	onSourceLanguagesChange: (value: LanguageCode[]) => void;
 	onTargetLanguagesChange: (value: LanguageCode[]) => void;
 	onSubtitleDisplayModeChange: (value: "both" | "source" | "target") => void;
-	onSelectMicrophoneDevice: (deviceId: string) => void;
 	onSelectCameraDevice: (deviceId: string) => void;
 	onToggleMicrophone: () => void;
 	onToggleCamera: () => void;
@@ -86,22 +93,48 @@ const filterLanguages = (query: string, options: readonly LanguageOption[]) => {
 		(option) =>
 			option.label.toLowerCase().includes(normalizedQuery) ||
 			option.fullLabel.toLowerCase().includes(normalizedQuery) ||
-			option.value.toLowerCase().includes(normalizedQuery),
+			option.value.toLowerCase().includes(normalizedQuery) ||
+			getChineseLanguageName(option.value).includes(normalizedQuery),
 	);
 };
 
 const chineseLanguageNameMap: Partial<Record<LanguageCode, string>> = {
+	"cmn-CN": "普通话",
+	"hsn-CN": "湘语",
+	"nan-CN": "闽南语",
 	"zh-CN": "中文（中国大陆）",
+	"zh-CN-shandong": "冀鲁官话",
+	"zh-CN-sichuan": "西南官话",
 	"en-US": "英语（美国）",
 	"ja-JP": "日语（日本）",
 	"de-DE": "德语（德国）",
 };
+
+const chineseLanguageDisplayNames =
+	typeof Intl !== "undefined" && "DisplayNames" in Intl
+		? new Intl.DisplayNames(["zh-CN"], { type: "language" })
+		: null;
+
+const getChineseLanguageDisplayName = (value: LanguageCode) => {
+	const explicitName = chineseLanguageNameMap[value];
+	if (explicitName) return explicitName;
+	try {
+		return chineseLanguageDisplayNames?.of(value) ?? "";
+	} catch {
+		return "";
+	}
+};
+
+const getChineseLanguageName = (value: LanguageCode) =>
+	getChineseLanguageDisplayName(value).toLowerCase();
 
 const designPrestartLanguagePreset: readonly LanguageCode[] = [
 	"zh-CN",
 	"en-US",
 	"ja-JP",
 	"de-DE",
+	"ko-KR",
+	"fr-FR",
 ];
 
 const formatLanguageOptionLabel = ({
@@ -111,12 +144,18 @@ const formatLanguageOptionLabel = ({
 	option: LanguageOption;
 	locale: string;
 }) => {
-	if (locale === "zh-CN") {
-		return `${option.label}-${chineseLanguageNameMap[option.value] ?? option.label}-${option.value}`;
+	if (locale !== "zh-CN") return `${option.label}-${option.value}`;
+
+	const chineseName = getChineseLanguageDisplayName(option.value);
+	if (!chineseName || chineseName === option.label) {
+		return `${option.label}-${option.value}`;
 	}
 
-	return `${option.label}-${option.value}`;
+	return `${option.label}-${chineseName}-${option.value}`;
 };
+
+const formatSelectedLanguageLabel = (option: LanguageOption) =>
+	`${option.label.replace(/\s+\([^)]*\)$/, "")} · ${option.value}`;
 
 function SearchableMultiLanguageSelect({
 	label,
@@ -153,6 +192,7 @@ function SearchableMultiLanguageSelect({
 	const { locale } = useLocale();
 	const [open, setOpen] = React.useState(false);
 	const [query, setQuery] = React.useState("");
+	const [popupLayout, setPopupLayout] = React.useState<React.CSSProperties>();
 	const searchInputRef = React.useRef<HTMLInputElement>(null);
 	const resolvedMenuId = menuId ?? label;
 	const resolvedOpen = menuState
@@ -179,7 +219,9 @@ function SearchableMultiLanguageSelect({
 					SUPPORTED_LANGUAGES.find((option) => option.value === value),
 				)
 				.filter((option): option is LanguageOption => Boolean(option))
-		: SUPPORTED_LANGUAGES;
+		: query.trim()
+			? SUPPORTED_LANGUAGES
+			: SUPPORTED_LANGUAGES.slice(0, 6);
 	const options = filterLanguages(query, baseOptions).filter(
 		(option) => !excluded.has(option.value),
 	);
@@ -201,10 +243,52 @@ function SearchableMultiLanguageSelect({
 			return;
 		}
 		const frame = requestAnimationFrame(() => {
-			searchInputRef.current?.focus();
+			searchInputRef.current?.focus({ preventScroll: true });
 		});
 		return () => cancelAnimationFrame(frame);
 	}, [resolvedOpen]);
+
+	React.useLayoutEffect(() => {
+		if (!resolvedOpen) return;
+		const popup = popoverRef.current;
+		const trigger = popup?.parentElement;
+		const panel = popup?.closest(".panel-scroll");
+		if (!popup || !trigger || !panel) return;
+
+		const updateLayout = () => {
+			const panelBounds = panel.getBoundingClientRect();
+			const triggerBounds = trigger.getBoundingClientRect();
+			const topBoundary = Math.max(panelBounds.top, 8);
+			const bottomBoundary = Math.min(
+				panelBounds.bottom,
+				window.innerHeight - 8,
+			);
+			const lowerStart = Math.max(topBoundary, triggerBounds.bottom + 8);
+			const upperEnd = Math.min(bottomBoundary, triggerBounds.top - 8);
+			const below = Math.max(0, bottomBoundary - lowerStart);
+			const above = Math.max(0, upperEnd - topBoundary);
+			const openAbove = below < 320 && above > below;
+			setPopupLayout({
+				top: openAbove ? "auto" : lowerStart - triggerBounds.top,
+				bottom: openAbove ? triggerBounds.bottom - upperEnd : "auto",
+				maxHeight: Math.min(320, openAbove ? above : below),
+			});
+		};
+		updateLayout();
+		const observer =
+			typeof ResizeObserver === "undefined"
+				? undefined
+				: new ResizeObserver(updateLayout);
+		observer?.observe(panel);
+		observer?.observe(trigger);
+		window.addEventListener("scroll", updateLayout, true);
+		window.addEventListener("resize", updateLayout);
+		return () => {
+			observer?.disconnect();
+			window.removeEventListener("scroll", updateLayout, true);
+			window.removeEventListener("resize", updateLayout);
+		};
+	}, [resolvedOpen, popoverRef]);
 
 	const toggleValue = (value: LanguageCode) => {
 		if (selectionMode === "single") {
@@ -278,7 +362,7 @@ function SearchableMultiLanguageSelect({
 						selected.map((option) => (
 							<span className="multi-language-plain-value" key={option.value}>
 								<span className="stt-multi-select__plain-label">
-									{formatLanguageOptionLabel({ option, locale })}
+									{formatSelectedLanguageLabel(option)}
 								</span>
 								{selectionMode === "multiple" || allowClear ? (
 									<button
@@ -304,7 +388,7 @@ function SearchableMultiLanguageSelect({
 								key={option.value}
 							>
 								<span className="stt-multi-select__tag-label">
-									{formatLanguageOptionLabel({ option, locale })}
+									{formatSelectedLanguageLabel(option)}
 								</span>
 								{selectionMode === "multiple" || allowClear ? (
 									<button
@@ -333,6 +417,7 @@ function SearchableMultiLanguageSelect({
 				<div
 					ref={popoverRef}
 					className="multi-language-popup stt-choice__popover stt-choice__popover--content-aware stt-searchable-multi-select__popover"
+					style={popupLayout}
 					role="listbox"
 					aria-label={label}
 					aria-multiselectable={
@@ -353,7 +438,7 @@ function SearchableMultiLanguageSelect({
 						/>
 					</label>
 					<div className="multi-language-popup-inner">
-						{options.slice(0, 40).map((option) => {
+						{options.map((option) => {
 							const checked = values.includes(option.value);
 							const capped =
 								selectionMode === "multiple" &&
@@ -381,11 +466,6 @@ function SearchableMultiLanguageSelect({
 								</button>
 							);
 						})}
-						{options.length > 40 ? (
-							<div className="multi-language-empty">
-								{t("prestart.typeMoreToNarrow")}
-							</div>
-						) : null}
 						{options.length === 0 ? (
 							<div className="multi-language-empty">
 								{t("prestart.noMatchingLanguage")}
@@ -511,14 +591,13 @@ function SubtitleDisplaySelect({
 }
 
 export function PrestartPanel({
+	microphoneControl,
 	mode,
 	channelName,
 	nickname,
 	recognitionMode,
 	sourceLanguages,
 	targetLanguages,
-	microphoneDevices,
-	selectedMicrophoneDeviceId,
 	cameraDevices,
 	selectedCameraDeviceId,
 	subtitleDisplayMode,
@@ -526,14 +605,16 @@ export function PrestartPanel({
 	canStart,
 	microphoneMuted,
 	cameraEnabled,
-	microphoneReady,
+	mediaAudioEnabled = true,
+	onMediaAudioEnabledChange,
+	mediaBusy = false,
+	mediaError,
 	onChannelNameChange,
 	onNicknameChange,
 	onRecognitionModeChange,
 	onSourceLanguagesChange,
 	onTargetLanguagesChange,
 	onSubtitleDisplayModeChange,
-	onSelectMicrophoneDevice,
 	onSelectCameraDevice,
 	onToggleMicrophone,
 	onToggleCamera,
@@ -556,13 +637,10 @@ export function PrestartPanel({
 		selectedSource
 			? [selectedSource]
 			: [];
-	const microphoneDeviceOptions = microphoneDevices.length
-		? microphoneDevices
-		: [{ deviceId: "", label: t("prestart.microphoneDevice") }];
 	const cameraDeviceOptions = cameraDevices.length
 		? cameraDevices
 		: [{ deviceId: "", label: t("prestart.cameraDevice") }];
-	const microphoneReadyDisplay = microphoneReady ?? !microphoneMuted;
+	const microphoneReadyDisplay = !microphoneMuted;
 	const cameraPreviewDisplay = cameraEnabled;
 
 	React.useEffect(() => {
@@ -749,6 +827,34 @@ export function PrestartPanel({
 									{t("prestart.recognitionMode")}
 								</span>
 								<div className="radio-row stt-language-mode-pills__items">
+									{import.meta.env.VITE_LOCALE !== "zh-CN" && (
+										<button
+											className={
+												recognitionMode === "auto"
+													? "radio-pill stt-language-mode-pills__button active"
+													: "radio-pill stt-language-mode-pills__button"
+											}
+											type="button"
+											aria-pressed={recognitionMode === "auto"}
+											disabled={busy}
+											onClick={() => onRecognitionModeChange("auto")}
+										>
+											{t("prestart.autoRecognition")}
+										</button>
+									)}
+									<button
+										className={
+											effectiveRecognitionMode === "multi"
+												? "radio-pill stt-language-mode-pills__button active"
+												: "radio-pill stt-language-mode-pills__button"
+										}
+										type="button"
+										aria-pressed={effectiveRecognitionMode === "multi"}
+										disabled={busy}
+										onClick={() => onRecognitionModeChange("multi")}
+									>
+										{t("prestart.multiRecognition")}
+									</button>
 									<button
 										className={
 											effectiveRecognitionMode === "single" &&
@@ -765,32 +871,6 @@ export function PrestartPanel({
 										onClick={() => onRecognitionModeChange("single")}
 									>
 										{t("prestart.singleRecognition")}
-									</button>
-									<button
-										className={
-											effectiveRecognitionMode === "multi"
-												? "radio-pill stt-language-mode-pills__button active"
-												: "radio-pill stt-language-mode-pills__button"
-										}
-										type="button"
-										aria-pressed={effectiveRecognitionMode === "multi"}
-										disabled={busy}
-										onClick={() => onRecognitionModeChange("multi")}
-									>
-										{t("prestart.multiRecognition")}
-									</button>
-									<button
-										className={
-											recognitionMode === "auto"
-												? "radio-pill stt-language-mode-pills__button active"
-												: "radio-pill stt-language-mode-pills__button"
-										}
-										type="button"
-										aria-pressed={recognitionMode === "auto"}
-										disabled={busy}
-										onClick={() => onRecognitionModeChange("auto")}
-									>
-										{t("prestart.autoRecognition")}
 									</button>
 								</div>
 							</div>
@@ -931,6 +1011,20 @@ export function PrestartPanel({
 							{t("prestart.deviceSettings")}
 						</strong>
 					</div>
+					<label className="stt-media-audio-option">
+						<input
+							type="checkbox"
+							checked={mediaAudioEnabled}
+							disabled={busy || mediaBusy}
+							onChange={(event) =>
+								onMediaAudioEnabledChange?.(event.target.checked)
+							}
+						/>
+						<span>
+							<strong>{t("mediaAudio.include")}</strong>
+							<small>{t("mediaAudio.hint")}</small>
+						</span>
+					</label>
 					<div className="device-grid">
 						<div
 							className="device-card stt-device-setup-card"
@@ -949,53 +1043,38 @@ export function PrestartPanel({
 									<strong>{t("prestart.microphone")}</strong>
 									<p className="sub">
 										{microphoneReadyDisplay
-											? t("prestart.microphoneStatusAuthorized")
-											: t("prestart.microphoneStatusUnauthorized")}
+											? t("prestart.micOnState")
+											: t("prestart.micOffState")}
 									</p>
 								</div>
 								<button
 									className="mini-btn stt-button stt-button--tertiary stt-button--sm"
 									type="button"
 									disabled={busy}
+									aria-pressed={!microphoneMuted}
 									onClick={onToggleMicrophone}
 								>
 									<span className="stt-button__content">
 										{microphoneReadyDisplay
-											? t("prestart.mute")
-											: t("prestart.authorize")}
+											? t("prestart.micDisable")
+											: t("prestart.micEnable")}
 									</span>
 								</button>
 							</div>
-							<div className="stt-device-setup-card__select">
-								<label className="device-select-shell">
-									<span className="sr-only">
-										{t("prestart.microphoneDevice")}
-									</span>
-									<select
-										className="device-select"
-										value={selectedMicrophoneDeviceId}
-										disabled={busy || microphoneDevices.length === 0}
-										onChange={(event) =>
-											onSelectMicrophoneDevice(event.target.value)
-										}
-									>
-										{microphoneDeviceOptions.map((device) => (
-											<option key={device.deviceId} value={device.deviceId}>
-												{device.label}
-											</option>
-										))}
-									</select>
-									<ChevronDown size={12} aria-hidden="true" />
-								</label>
-							</div>
-							<div
-								className="level level-meter stt-device-setup-card__meter"
-								aria-hidden="true"
-							>
-								<span
-									className="level-fill"
-									style={{ width: microphoneReadyDisplay ? "68%" : "8%" }}
+							{microphoneControl ? (
+								<MicrophoneDevicePicker
+									variant="select"
+									control={microphoneControl}
+									busy={busy}
 								/>
+							) : null}
+							<div className="microphone-state" data-muted={microphoneMuted}>
+								{microphoneMuted ? <MicOff size={28} /> : <Mic size={28} />}
+								<span>
+									{microphoneMuted
+										? t("prestart.micOffState")
+										: t("prestart.micOnState")}
+								</span>
 							</div>
 						</div>
 
@@ -1072,10 +1151,41 @@ export function PrestartPanel({
 			</div>
 
 			<footer className="prestart-foot stt-prestart-footer">
+				{mediaError ? (
+					<output className="stt-prestart-footer__status">{mediaError}</output>
+				) : null}
+				<div className="stt-prestart-footer__quickset">
+					<button
+						type="button"
+						className="quick-btn stt-prestart-footer__icon-button"
+						data-off={microphoneMuted}
+						aria-label={microphoneMuted ? t("dock.unmute") : t("dock.mute")}
+						aria-pressed={!microphoneMuted}
+						disabled={busy || mediaBusy}
+						onClick={onToggleMicrophone}
+					>
+						{microphoneMuted ? <MicOff size={18} /> : <Mic size={18} />}
+					</button>
+					<button
+						type="button"
+						className="quick-btn stt-prestart-footer__icon-button"
+						data-off={!cameraEnabled}
+						aria-label={
+							cameraEnabled ? t("dock.disableCamera") : t("dock.enableCamera")
+						}
+						aria-pressed={cameraEnabled}
+						disabled={busy || mediaBusy}
+						onClick={onToggleCamera}
+					>
+						{cameraEnabled ? <Camera size={18} /> : <CameraOff size={18} />}
+					</button>
+				</div>
 				<button
 					className="start-btn stt-prestart-footer__start stt-button stt-button--primary"
 					type="button"
-					disabled={!canStart || busy}
+					disabled={
+						!canStart || busy || (mode === "join" && !channelName.trim())
+					}
 					onClick={onStart}
 				>
 					<span className="stt-button__content">

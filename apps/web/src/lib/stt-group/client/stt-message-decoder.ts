@@ -1,6 +1,5 @@
 import protobuf from "protobufjs";
 import type { DecodedSttTextMessage } from "../domain";
-import { logSubtitleDebug } from "./subtitle-debug";
 
 const sttMessageProto = `
 syntax = "proto3";
@@ -60,6 +59,19 @@ type RawTranslation = {
 	is_final?: boolean;
 };
 
+const isRawApiResponseText = (value: string) => {
+	try {
+		const parsed = JSON.parse(value) as unknown;
+		if (typeof parsed !== "object" || parsed === null) {
+			return false;
+		}
+
+		return "status" in parsed || "results" in parsed;
+	} catch {
+		return false;
+	}
+};
+
 type RawTextMessage = {
 	uid?: string | number;
 	time?: string | number;
@@ -100,12 +112,17 @@ const toOptionalString = (value: unknown) => {
 };
 
 const normalizeWords = (words: RawWord[] | undefined) =>
-	(words ?? []).map((word) => ({
-		text: word.text ?? "",
-		startMs: toOptionalNumber(word.startMs ?? word.start_ms),
-		durationMs: toOptionalNumber(word.durationMs ?? word.duration_ms),
-		isFinal: Boolean(word.isFinal ?? word.is_final),
-	}));
+	(words ?? [])
+		.map((word) => ({
+			text: word.text ?? "",
+			startMs: toOptionalNumber(word.startMs ?? word.start_ms),
+			durationMs: toOptionalNumber(word.durationMs ?? word.duration_ms),
+			isFinal: Boolean(word.isFinal ?? word.is_final),
+		}))
+		.filter((word) => !isRawApiResponseText(word.text));
+
+const normalizeTranslationTexts = (texts: string[]) =>
+	texts.filter((text) => !isRawApiResponseText(text));
 
 export const decodeSttTextMessage = (
 	stream: Uint8Array,
@@ -116,8 +133,6 @@ export const decodeSttTextMessage = (
 		defaults: false,
 		arrays: true,
 	}) as RawTextMessage;
-	const dataType = object.dataType ?? object.data_type ?? "unknown";
-	logSubtitleDebug(`decoded pb payload ${dataType}`, object);
 	const originalTranscript =
 		object.originalTranscript ?? object.original_transcript;
 
@@ -132,7 +147,7 @@ export const decodeSttTextMessage = (
 		words: normalizeWords(object.words),
 		trans: (object.trans ?? []).map((translation) => ({
 			lang: translation.lang ?? "",
-			texts: translation.texts ?? [],
+			texts: normalizeTranslationTexts(translation.texts ?? []),
 			isFinal: Boolean(translation.isFinal ?? translation.is_final),
 		})),
 		originalTranscript: originalTranscript

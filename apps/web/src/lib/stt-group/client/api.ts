@@ -23,121 +23,6 @@ export class ApiError extends Error {
 	}
 }
 
-export type SessionVttDownloadItem = {
-	key: string;
-	filename: string;
-};
-
-export const buildSessionVttDownloadUrl = ({
-	channelName,
-	sessionId,
-	type,
-	key,
-}: {
-	channelName: string;
-	sessionId: string;
-	type: "source" | "target";
-	key: string;
-}) =>
-	`/api/stt-group/session/vtt?channelName=${encodeURIComponent(
-		channelName,
-	)}&sessionId=${encodeURIComponent(sessionId)}&type=${encodeURIComponent(
-		type,
-	)}&action=download&key=${encodeURIComponent(key)}`;
-
-export const buildSessionVttZipDownloadUrl = ({
-	channelName,
-	sessionId,
-	type,
-	targetLanguage,
-}: {
-	channelName: string;
-	sessionId: string;
-	type: "source" | "target";
-	targetLanguage?: string;
-}) =>
-	`/api/stt-group/session/vtt?channelName=${encodeURIComponent(
-		channelName,
-	)}&sessionId=${encodeURIComponent(sessionId)}&type=${encodeURIComponent(
-		type,
-	)}&action=download-zip${
-		targetLanguage
-			? `&targetLanguage=${encodeURIComponent(targetLanguage)}`
-			: ""
-	}`;
-
-export const downloadSessionVttZip = async ({
-	channelName,
-	sessionId,
-	type,
-	targetLanguage,
-}: {
-	channelName: string;
-	sessionId: string;
-	type: "source" | "target";
-	targetLanguage?: string;
-}) => {
-	const response = await fetch(
-		buildSessionVttZipDownloadUrl({
-			channelName,
-			sessionId,
-			type,
-			targetLanguage,
-		}),
-	);
-
-	if (!response.ok) {
-		let message = "Failed to download VTT zip";
-		try {
-			const data = await response.json();
-			if (typeof data?.msg === "string") {
-				message = data.msg;
-			}
-		} catch {
-			// Keep the fallback message when the response cannot be parsed.
-		}
-		throw new ApiError(message);
-	}
-
-	return response.blob();
-};
-
-export const downloadSessionVttFile = async ({
-	channelName,
-	sessionId,
-	type,
-	key,
-}: {
-	channelName: string;
-	sessionId: string;
-	type: "source" | "target";
-	key: string;
-}) => {
-	const response = await fetch(
-		buildSessionVttDownloadUrl({
-			channelName,
-			sessionId,
-			type,
-			key,
-		}),
-	);
-
-	if (!response.ok) {
-		let message = "Failed to download VTT";
-		try {
-			const data = await response.json();
-			if (typeof data?.msg === "string") {
-				message = data.msg;
-			}
-		} catch {
-			// Keep the fallback message when the response cannot be parsed.
-		}
-		throw new ApiError(message);
-	}
-
-	return response.arrayBuffer();
-};
-
 const readResponseJson = async (response: Response) => {
 	const text = await response.text();
 	if (!text) {
@@ -207,49 +92,12 @@ export const requestStartSttSession = (body: SttSessionStartRequest) =>
 export const requestStopSttSession = (body: SttSessionStopRequest) =>
 	postJson<Record<string, unknown>>("/api/stt-group/session/stop", body);
 
-export const listSessionVtt = async ({
-	channelName,
-	sessionId,
-	type,
-	targetLanguage,
-}: {
-	channelName: string;
-	sessionId: string;
-	type: "source" | "target";
-	targetLanguage?: string;
-}) => {
+export const requestSttSessionStatus = async (
+	agentId: string,
+	rtcEnvironment?: string,
+) => {
 	const response = await fetch(
-		`/api/stt-group/session/vtt?channelName=${encodeURIComponent(
-			channelName,
-		)}&sessionId=${encodeURIComponent(sessionId)}&type=${encodeURIComponent(
-			type,
-		)}&action=list${
-			targetLanguage
-				? `&targetLanguage=${encodeURIComponent(targetLanguage)}`
-				: ""
-		}`,
-	);
-
-	if (!response.ok) {
-		let message = "Failed to download VTT";
-		try {
-			const data = await response.json();
-			if (typeof data?.msg === "string") {
-				message = data.msg;
-			}
-		} catch {
-			// Keep the fallback message when the response cannot be parsed.
-		}
-		throw new ApiError(message);
-	}
-
-	const data = (await response.json()) as { items?: SessionVttDownloadItem[] };
-	return data.items ?? [];
-};
-
-export const requestSttSessionStatus = async (agentId: string) => {
-	const response = await fetch(
-		`/api/stt-group/session/status?agentId=${encodeURIComponent(agentId)}`,
+		`/api/stt-group/session/status?agentId=${encodeURIComponent(agentId)}${rtcEnvironment ? `&rtcEnvironment=${encodeURIComponent(rtcEnvironment)}` : ""}`,
 	);
 	const data = await response.json();
 
@@ -263,8 +111,13 @@ export const requestSttSessionStatus = async (agentId: string) => {
 	return data as Record<string, unknown>;
 };
 
-export const requestMobileViewerLink = (body: MobileViewerLinkRequest) =>
-	postJson<MobileViewerLinkResponse>("/api/mobile-viewer/link", body);
+export const requestMobileViewerLink = (
+	body: Pick<MobileViewerLinkRequest, "channelName">,
+) =>
+	postJson<Pick<MobileViewerLinkResponse, "viewerUrl">>(
+		"/api/mobile-viewer/link",
+		body,
+	);
 
 export const requestMobileViewerSession = (body: MobileViewerSessionRequest) =>
 	postJson<MobileViewerSessionResponse>("/api/mobile-viewer/session", body);
@@ -272,3 +125,9 @@ export const requestMobileViewerSession = (body: MobileViewerSessionRequest) =>
 export const requestMobileViewerRtmToken = (
 	body: MobileViewerRtmTokenRequest,
 ) => postJson<RtmTokenResponse>("/api/mobile-viewer/rtm-token", body);
+
+export const requestMobileRoomAccess = (channelName: string) =>
+	postJson<import("../mobile-viewer").MobileRoomAccess>(
+		"/api/mobile-viewer/room",
+		{ channelName },
+	);

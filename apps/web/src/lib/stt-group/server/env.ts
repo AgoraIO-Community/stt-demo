@@ -23,8 +23,6 @@ export type CaptionStorageConfig = {
 	sliceDuration: number;
 };
 
-export type SttVendorAsrParamsConfig = Record<string, Record<string, unknown>>;
-
 export type AgoraServerConfig = {
 	appId: string;
 	appCertificate: string;
@@ -36,17 +34,34 @@ export type AgoraServerConfig = {
 	sttKeywords: string[];
 	sttGraphId?: string;
 	sttForceTranslateIntervalSeconds: number;
-	sttVendorAsrParams: SttVendorAsrParamsConfig;
 	subBotUid: string;
 	pubBotUid: string;
 	maxIdleTimeSeconds: number;
 	captionStorage?: CaptionStorageConfig;
-	requestHeaders?: Record<string, string>;
 };
 
 export type MobileViewerServerConfig = {
 	tokenSecret: string;
 	tokenMaxAgeSeconds: number;
+};
+
+export const resolveMobileViewerOrigin = (
+	requestOrigin: string,
+	env: EnvLike = process.env,
+) => {
+	const configuredOrigin = env.STT_DEMO_PUBLIC_ORIGIN?.trim();
+	if (!configuredOrigin) return requestOrigin;
+
+	let parsed: URL;
+	try {
+		parsed = new URL(configuredOrigin);
+	} catch {
+		throw new Error("STT_DEMO_PUBLIC_ORIGIN must be a valid URL");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error("STT_DEMO_PUBLIC_ORIGIN must use HTTP or HTTPS");
+	}
+	return parsed.origin;
 };
 
 const parseCsv = (value: string | undefined) =>
@@ -459,38 +474,6 @@ const getOptionalCaptionStorageConfig = (
 	return getCaptionStorageConfig(env);
 };
 
-const parseSttVendorAsrParams = (
-	value: string | undefined,
-): SttVendorAsrParamsConfig => {
-	const trimmed = value?.trim() ?? "";
-	if (!trimmed) {
-		return {};
-	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(trimmed);
-	} catch {
-		throw new Error("AGORA_STT_VENDOR_ASR_PARAMS_JSON must be valid JSON");
-	}
-
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new Error("AGORA_STT_VENDOR_ASR_PARAMS_JSON must be a JSON object");
-	}
-
-	const paramsByVendor: SttVendorAsrParamsConfig = {};
-	for (const [vendor, params] of Object.entries(parsed)) {
-		if (!params || typeof params !== "object" || Array.isArray(params)) {
-			throw new Error(
-				"AGORA_STT_VENDOR_ASR_PARAMS_JSON values must be JSON objects",
-			);
-		}
-		paramsByVendor[vendor] = params as Record<string, unknown>;
-	}
-
-	return paramsByVendor;
-};
-
 export const getRtcAgoraTokenConfig = (env: EnvLike = process.env) =>
 	resolveRtcAgoraConfig(env);
 
@@ -521,9 +504,6 @@ export const getAgoraServerConfig = (
 			env.AGORA_STT_FORCE_TRANSLATE_INTERVAL_SECONDS,
 			2,
 		),
-		sttVendorAsrParams: parseSttVendorAsrParams(
-			env.AGORA_STT_VENDOR_ASR_PARAMS_JSON,
-		),
 		subBotUid: assertNumberString(
 			env.AGORA_STT_SUB_BOT_UID ?? "1000",
 			"AGORA_STT_SUB_BOT_UID",
@@ -552,8 +532,8 @@ export const getMobileViewerServerConfig = (
 	return {
 		tokenSecret,
 		tokenMaxAgeSeconds: parseNumber(
-			env.MOBILE_VIEWER_TOKEN_MAX_AGE_SECONDS,
-			10 * 60,
+			env.MOBILE_VIEWER_TOKEN_MAX_AGE_SECONDS?.trim() || undefined,
+			24 * 60 * 60,
 		),
 	};
 };

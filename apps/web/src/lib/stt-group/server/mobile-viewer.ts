@@ -5,14 +5,21 @@ import {
 	type RtmTokenResponse,
 } from "../domain";
 import type {
+	MobileRoomDescriptor,
 	MobileViewerLinkRequest,
 	MobileViewerLinkResponse,
 	MobileViewerSessionResponse,
 	MobileViewerTokenPayload,
 } from "../mobile-viewer";
 import { getMobileViewerServerConfig } from "./env";
-import { getSttSessionStatus } from "./stt-rest";
+import {
+	findRtcEnvironmentForAppId,
+	getRtcProjectConfig,
+	getSttProjectConfig,
+} from "./projects";
+import { listRunningSttAgents } from "./stt-rest";
 import { createRtcToken, createRtmToken } from "./tokens";
+import { getCachedViewerSttStatus } from "./viewer-stt-status-cache";
 
 const textEncoder = new TextEncoder();
 
@@ -42,12 +49,163 @@ const parseJson = (value: Buffer): unknown =>
 const isActiveSttStatus = (status: unknown) =>
 	status === "RUNNING" || status === "STARTING" || status === "RECOVERING";
 
+const assertActiveSttStatus = (status: unknown) => {
+	if (isActiveSttStatus(status)) return;
+	if (["STOPPED", "STOPPING", "FAILED"].includes(String(status)))
+		throw new Error("房间字幕已结束");
+	if (status === "IDLE") throw new Error("ROOM_NOT_READY");
+	throw new Error("Invalid STT status response");
+};
+
 const normalizeViewerBrandLogoUrl = (brandLogoUrl?: string | null) => {
 	if (!brandLogoUrl) {
 		return brandLogoUrl;
 	}
 
 	return brandLogoUrl.startsWith("data:") ? null : brandLogoUrl;
+};
+
+// A task-scoped configuration, not an expiring admission token. RTM stores it
+// once at startup; only the server can sign the configuration a viewer submits.
+export const createMobileRoomDescriptor = (
+	input: Omit<MobileRoomDescriptor, "purpose" | "version" | "environment">,
+) => {
+	const payload: MobileRoomDescriptor = {
+		...input,
+		purpose: "room-viewer-config",
+		version: 1,
+		environment: process.env.APP_ENV ?? "dev",
+		brandLogoUrl: normalizeViewerBrandLogoUrl(input.brandLogoUrl),
+	};
+	const body = base64UrlEncode(JSON.stringify(payload));
+	return `${body}.${sign(`stt-room-v1.${body}`, getMobileViewerServerConfig().tokenSecret)}`;
+};
+
+export const verifyMobileRoomDescriptor = (
+	descriptor: string,
+): MobileRoomDescriptor | null => {
+	try {
+		const [body, signature, extra] = descriptor.split(".");
+		if (!body || !signature || extra !== undefined || descriptor.length > 14000)
+			return null;
+		const expected = textEncoder.encode(
+			sign(`stt-room-v1.${body}`, getMobileViewerServerConfig().tokenSecret),
+		);
+		const actual = textEncoder.encode(signature);
+		if (expected.length !== actual.length || !timingSafeEqual(expected, actual))
+			return null;
+		const payload = parseJson(base64UrlDecode(body)) as MobileRoomDescriptor;
+		if (
+			payload.purpose !== "room-viewer-config" ||
+			payload.version !== 1 ||
+			payload.environment !== (process.env.APP_ENV ?? "dev") ||
+			!isValidChannelName(payload.channelName) ||
+			!payload.appId ||
+			!payload.sessionId ||
+			!payload.agentId ||
+			!/^\d+$/.test(payload.pubBotUid) ||
+			!Array.isArray(payload.sourceLanguages) ||
+			!payload.sourceLanguages.length ||
+			!payload.sourceLanguages.every((v) => typeof v === "string") ||
+			!Array.isArray(payload.targetLanguages) ||
+			!payload.targetLanguages.length ||
+			!payload.targetLanguages.every((v) => typeof v === "string") ||
+			!["append", "aligned"].includes(payload.subtitleRenderMode) ||
+			!["pb", "json"].includes(payload.subtitleMessageFormat)
+		)
+			return null;
+		return payload;
+	} catch {
+		return null;
+	}
+};
+
+const resolveViewerEnvironment = (appId: string) => {
+	const key = findRtcEnvironmentForAppId(appId);
+	if (key === undefined) throw new Error("ROOM_UNAVAILABLE");
+	return key;
+};
+
+const getViewerSttConfig = (appId?: string) =>
+	appId ? getSttProjectConfig(resolveViewerEnvironment(appId)) : undefined;
+
+export const exchangeMobileRoomDescriptor = async ({
+	descriptor,
+	channelName,
+	viewerToken,
+	now = Math.floor(Date.now() / 1000),
+}: {
+	descriptor: string;
+	channelName: string;
+	viewerToken?: string;
+	now?: number;
+}) => {
+	const payload = verifyMobileRoomDescriptor(descriptor);
+	if (!payload || payload.channelName !== channelName)
+		throw new Error("ROOM_UNAVAILABLE");
+	const rtcEnvironment = resolveViewerEnvironment(payload.appId);
+	const agents = rtcEnvironment
+		? await listRunningSttAgents(channelName, getViewerSttConfig(payload.appId))
+		: await listRunningSttAgents(channelName);
+	if (agents.length > 1) throw new Error("ROOM_CONFLICT");
+	if (!agents.includes(payload.agentId)) throw new Error("ROOM_UNAVAILABLE");
+	const {
+		purpose: _purpose,
+		version: _version,
+		appId: _appId,
+		environment: _environment,
+		...configuration
+	} = payload;
+	const { tokenSecret, tokenMaxAgeSeconds } = getMobileViewerServerConfig();
+	// An expired, correctly signed proof may retain its UID only for this same
+	// task. The independently verified descriptor authorizes the new admission.
+	const previous = viewerToken
+		? verifyMobileViewerToken({
+				token: viewerToken,
+				secret: tokenSecret,
+				now: 0,
+			})
+		: null;
+	const viewerUid =
+		previous?.sessionId === payload.sessionId &&
+		previous.appId === (rtcEnvironment ? payload.appId : undefined) &&
+		previous.agentId === payload.agentId &&
+		previous.channelName === channelName &&
+		/^\d+$/.test(previous.viewerUid ?? "")
+			? (previous.viewerUid ?? createHumanUid())
+			: createHumanUid();
+	const token = createMobileViewerToken({
+		payload: {
+			...configuration,
+			...(rtcEnvironment ? { appId: payload.appId } : {}),
+			viewerUid,
+		},
+		now,
+		secret: tokenSecret,
+		maxAgeSeconds: tokenMaxAgeSeconds,
+	});
+	return {
+		...(await createMobileViewerSession({ viewerToken: token, now })),
+		viewerToken: token,
+	};
+};
+
+export const checkMobileViewerSession = async (viewerToken: string) => {
+	const payload = verifyMobileViewerToken({
+		token: viewerToken,
+		secret: getMobileViewerServerConfig().tokenSecret,
+	});
+	if (!payload) throw new Error("链接无效或已过期");
+	const status = await getCachedViewerSttStatus(
+		payload.agentId,
+		getViewerSttConfig(payload.appId),
+	);
+	assertActiveSttStatus(status.status);
+	return {
+		sessionId: payload.sessionId,
+		agentId: payload.agentId,
+		expiresAt: payload.exp * 1000,
+	};
 };
 
 export const createMobileViewerToken = ({
@@ -153,10 +311,8 @@ export const createMobileViewerLink = async ({
 		throw new Error("Missing mobile viewer session data");
 	}
 
-	const status = await getSttSessionStatus(agentId);
-	if (!isActiveSttStatus(status.status)) {
-		throw new Error("房间字幕已结束");
-	}
+	const status = await getCachedViewerSttStatus(agentId);
+	assertActiveSttStatus(status.status);
 
 	const { tokenSecret, tokenMaxAgeSeconds } = getMobileViewerServerConfig();
 	const safeBrandLogoUrl = normalizeViewerBrandLogoUrl(brandLogoUrl);
@@ -180,7 +336,7 @@ export const createMobileViewerLink = async ({
 
 	return {
 		viewerToken,
-		viewerUrl: `${requestOrigin}/mobile?viewerToken=${viewerToken}`,
+		viewerUrl: `${requestOrigin}/mobile?channelName=${encodeURIComponent(channelName)}`,
 		expiresAt: (now + tokenMaxAgeSeconds) * 1000,
 	};
 };
@@ -203,14 +359,19 @@ export const createMobileViewerSession = async ({
 		throw new Error("链接无效或已过期");
 	}
 
-	const status = await getSttSessionStatus(payload.agentId);
-	if (!isActiveSttStatus(status.status)) {
-		throw new Error("房间字幕已结束");
-	}
+	const status = await getCachedViewerSttStatus(
+		payload.agentId,
+		getViewerSttConfig(payload.appId),
+	);
+	assertActiveSttStatus(status.status);
 
 	const rtcToken = createRtcToken({
 		channelName: payload.channelName,
-		uid: createHumanUid(),
+		uid: payload.viewerUid ?? createHumanUid(),
+		viewer: true,
+		config: payload.appId
+			? getRtcProjectConfig(resolveViewerEnvironment(payload.appId))
+			: undefined,
 	});
 	return {
 		appId: rtcToken.appId,
@@ -251,14 +412,17 @@ export const createMobileViewerRtmToken = async ({
 		throw new Error("链接无效或已过期");
 	}
 
-	const status = await getSttSessionStatus(payload.agentId);
-	if (!isActiveSttStatus(status.status)) {
-		throw new Error("房间字幕已结束");
-	}
+	const status = await getCachedViewerSttStatus(
+		payload.agentId,
+		getViewerSttConfig(payload.appId),
+	);
+	assertActiveSttStatus(status.status);
 
 	if (!userId) {
 		throw new Error("Invalid request: userId is required");
 	}
+	if (payload.viewerUid && payload.viewerUid !== userId)
+		throw new Error("Invalid viewer identity");
 
 	return createToken({ userId });
 };

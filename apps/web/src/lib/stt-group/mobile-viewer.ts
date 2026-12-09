@@ -1,7 +1,7 @@
 import type {
 	SubtitleMessageFormat,
 	SubtitleRenderMode,
-} from "#/lib/developer-mode/types";
+} from "#/lib/stt-group/caption-types";
 import type { LanguageCode } from "./languages";
 
 export type MobileViewerTokenPayload = {
@@ -17,6 +17,23 @@ export type MobileViewerTokenPayload = {
 	brandLogoUrl?: string | null;
 	iat: number;
 	exp: number;
+	viewerUid?: string;
+	appId?: string;
+};
+
+export type MobileViewerConfiguration = Pick<
+	MobileViewerTokenPayload,
+	"subtitleRenderMode" | "subtitleMessageFormat" | "brandName" | "brandLogoUrl"
+>;
+
+export type MobileRoomDescriptor = Omit<
+	MobileViewerTokenPayload,
+	"iat" | "exp" | "viewerUid"
+> & {
+	appId: string;
+	environment: string;
+	purpose: "room-viewer-config";
+	version: 1;
 };
 
 export type MobileViewerLinkRequest = {
@@ -39,7 +56,10 @@ export type MobileViewerLinkResponse = {
 };
 
 export type MobileViewerSessionRequest = {
-	viewerToken: string;
+	viewerToken?: string;
+	descriptor?: string;
+	channelName?: string;
+	checkOnly?: boolean;
 };
 
 export type MobileViewerRtmTokenRequest = {
@@ -61,11 +81,18 @@ export type MobileViewerSessionResponse = {
 	brandLogoUrl?: string | null;
 	sessionId: string;
 	expiresAt: number;
+	viewerToken?: string;
 };
 
 export type MobileViewerPageState =
 	| "connecting"
 	| "live"
+	| "reconnecting"
 	| "expired"
 	| "ended"
 	| "error";
+
+export type MobileRoomAccess = import("./domain").RtmTokenResponse & {
+	channelName: string;
+	agentIds: string[];
+};

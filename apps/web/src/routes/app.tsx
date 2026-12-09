@@ -2,7 +2,6 @@ import { createFileRoute } from "@tanstack/react-router";
 import * as React from "react";
 import { AccessOverlays } from "#/components/stt-group/access-overlays";
 import { ControlDock } from "#/components/stt-group/control-dock";
-import { DeveloperModePanel } from "#/components/stt-group/developer-mode-panel";
 import { ParticipantsPanel } from "#/components/stt-group/participants-panel";
 import {
 	PrestartPanel,
@@ -18,13 +17,10 @@ import {
 	fetchAuthSession,
 	redirectToAuthLogout,
 } from "#/lib/auth";
-import {
-	DeveloperModeProvider,
-	useDeveloperMode,
-} from "#/lib/developer-mode/store";
 import { useLocale, useT } from "#/lib/i18n";
 import type { SubtitleLine } from "#/lib/stt-group";
 import {
+	assertControllerCanStop,
 	type BrandSettings,
 	buildStartedRoomMetadata,
 	createBrandSettings,
@@ -32,14 +28,15 @@ import {
 	createHumanUid,
 	DEFAULT_EXPERIENCE_SECONDS,
 	DEFAULT_TARGET_LANGUAGES,
-	type DeveloperModeRequestOverrides,
 	emptyRoomMetadata,
 	getDefaultBrandSettings,
 	isSupportedLogoFile,
 	isValidChannelName,
 	type LanguageCode,
+	projectPluginSubtitleLines,
 	type RecognitionMode,
 	readBrandSettings,
+	readKeywordsOverride,
 	reduceSubtitleMessage,
 	resolveSourceLanguagesForRecognitionModeChange,
 	type SttRoomCloseReason,
@@ -48,16 +45,32 @@ import {
 	type ValidRoomLanguageSelection,
 	validateLanguageSelection,
 	writeBrandSettings,
+	writeKeywordsOverride,
 } from "#/lib/stt-group";
 import {
-	downloadSessionVttZip,
-	listSessionVtt,
 	requestMobileViewerLink,
 	requestRtcToken,
 	requestRtmToken,
 	requestStartSttSession,
 	requestStopSttSession,
+	requestSttSessionStatus,
 } from "#/lib/stt-group/client/api";
+import {
+	captureMediaAudio,
+	MediaAudioError,
+	stopMediaAudio,
+} from "#/lib/stt-group/client/media-audio";
+import {
+	type CaptionPluginBridge,
+	createCaptionPluginBridge,
+	type PluginBridgeStatus,
+	type PluginBridgeStatusSnapshot,
+} from "#/lib/stt-group/client/plugin-bridge";
+import {
+	buildPluginCaptionUpdates,
+	getPluginCaptionInvalidations,
+	toPluginCaptionPayload,
+} from "#/lib/stt-group/client/plugin-payload";
 import type {
 	GroupRtcSession,
 	LocalCameraPreviewSession,
@@ -65,12 +78,8 @@ import type {
 	RemoteRtcUser,
 } from "#/lib/stt-group/client/rtc-client";
 import type { GroupRtmSession } from "#/lib/stt-group/client/rtm-client";
-import {
-	installSubtitleDebugConsoleApi,
-	syncRawSubtitleLogging,
-} from "#/lib/stt-group/client/subtitle-debug";
-
-installSubtitleDebugConsoleApi();
+import { useMediaDeviceController } from "#/lib/stt-group/client/use-media-device-controller";
+import { useRoomExperienceLimit } from "#/lib/stt-group/client/use-room-experience-limit";
 
 export const Route = createFileRoute("/app")({ component: AppRoute });
 
@@ -169,6 +178,10 @@ export const buildPrestartFormCheck = ({
 		languageSelection: languageValidation.selection,
 	};
 };
+
+export const buildKeywordsForStart = (
+	keywordsOverride: string[] | undefined,
+) => (keywordsOverride === undefined ? {} : { keywords: keywordsOverride });
 
 type PrestartRoomAction =
 	| { kind: "start"; languageSelection: ValidRoomLanguageSelection }
@@ -402,77 +415,52 @@ const formatCountdown = (startedAt?: number) => {
 		.padStart(2, "0")}`;
 };
 
-const downloadBlobFile = ({
-	blob,
-	filename,
-}: {
-	blob: Blob;
-	filename: string;
-}) => {
-	const url = URL.createObjectURL(blob);
-	const anchor = document.createElement("a");
-	anchor.href = url;
-	anchor.download = filename;
-	anchor.click();
-	URL.revokeObjectURL(url);
-};
-
-const buildDeveloperRequestOverrides = (
-	enabled: boolean,
-	requestOverrides: {
-		enabled: boolean;
-		customAppId: string;
-		requestBaseUrl: string;
-		xServiceNamespace: string;
-	},
-): DeveloperModeRequestOverrides | undefined => {
-	if (!enabled || !requestOverrides.enabled) {
-		return undefined;
-	}
-
-	const overrides: DeveloperModeRequestOverrides = {
-		applied: true,
+const getPluginBridgeStatusLabel = (
+	status: PluginBridgeStatusSnapshot,
+	t: ReturnType<typeof useT>,
+) => {
+	const statusLabelMap: Record<PluginBridgeStatus, string> = {
+		idle: t("overlays.pluginStatusIdle"),
+		disabled: t("overlays.pluginStatusDisabled"),
+		connecting: t("overlays.pluginStatusConnecting"),
+		connected: t("overlays.pluginStatusConnected"),
+		reconnecting: t("overlays.pluginStatusReconnecting"),
+		stopped: t("overlays.pluginStatusStopped"),
 	};
-
-	if (requestOverrides.customAppId.trim()) {
-		overrides.customAppId = requestOverrides.customAppId.trim();
-	}
-	if (requestOverrides.requestBaseUrl.trim()) {
-		overrides.requestBaseUrl = requestOverrides.requestBaseUrl.trim();
-	}
-	if (requestOverrides.xServiceNamespace.trim()) {
-		overrides.xServiceNamespace = requestOverrides.xServiceNamespace.trim();
-	}
-
-	return Object.keys(overrides).length === 1 ? undefined : overrides;
-};
-
-const buildSelectedSttVendorForStart = ({
-	enabled,
-	sttVendor,
-}: {
-	enabled: boolean;
-	sttVendor: ReturnType<typeof useDeveloperMode>["state"]["sttVendor"];
-}) => {
-	if (!enabled || sttVendor === "default") {
-		return undefined;
-	}
-
-	return sttVendor;
+	const baseLabel = statusLabelMap[status.status];
+	return status.port
+		? t("overlays.pluginStatusWithPort", {
+				status: baseLabel,
+				port: status.port.toString(),
+			})
+		: baseLabel;
 };
 
 function AppRoute() {
-	return (
-		<DeveloperModeProvider>
-			<AppRouteScreen />
-		</DeveloperModeProvider>
-	);
-}
-
-function AppRouteScreen() {
 	const t = useT();
 	const { locale } = useLocale();
-	const { state: developerMode, unlock } = useDeveloperMode();
+	const presetsAvailable = import.meta.env.VITE_LOCALE !== "zh-CN";
+	const [vendorQx, setVendorQx] = React.useState(false);
+	React.useEffect(() => {
+		try {
+			setVendorQx(
+				presetsAvailable &&
+					localStorage.getItem("stt-demo.app-id-preset") === "vendor-qx",
+			);
+		} catch {
+			/* Storage may be unavailable in private browsing. */
+		}
+	}, []);
+	function changeVendorQx(enabled: boolean) {
+		setVendorQx(enabled);
+		try {
+			if (enabled) localStorage.setItem("stt-demo.app-id-preset", "vendor-qx");
+			else localStorage.removeItem("stt-demo.app-id-preset");
+		} catch {
+			/* Keep the current selection for this page. */
+		}
+	}
+	const mediaDeviceController = useMediaDeviceController();
 	const demoNickname = t("branding.demoNickname");
 	const [identity, setIdentity] = React.useState<AppIdentity | null>(null);
 	const [authLoading, setAuthLoading] = React.useState(true);
@@ -491,15 +479,15 @@ function AppRouteScreen() {
 	const [nicknameCacheHydrated, setNicknameCacheHydrated] =
 		React.useState(false);
 	const [recognitionMode, setRecognitionMode] =
-		React.useState<RecognitionMode>("single");
+		React.useState<RecognitionMode>("auto");
 	const [prestartRecognitionMode, setPrestartRecognitionMode] =
-		React.useState<PrestartRecognitionMode>("single");
+		React.useState<PrestartRecognitionMode>("auto");
 	const [sourceLanguages, setSourceLanguages] = React.useState<LanguageCode[]>(
 		[],
 	);
-	const [targetLanguages, setTargetLanguages] = React.useState<LanguageCode[]>(
-		[],
-	);
+	const [targetLanguages, setTargetLanguages] = React.useState<LanguageCode[]>([
+		DEFAULT_TARGET_LANGUAGES[0] ?? "en-US",
+	]);
 	const [activeTargetLanguage, setActiveTargetLanguage] =
 		React.useState<LanguageCode>(DEFAULT_TARGET_LANGUAGES[0] ?? "en-US");
 	const [metadata, setMetadata] =
@@ -509,20 +497,35 @@ function AppRouteScreen() {
 		[],
 	);
 	const [subtitles, setSubtitles] = React.useState<SubtitleLine[]>([]);
-	const [microphoneMuted, setMicrophoneMuted] = React.useState(false);
+	const [microphoneMuted, setMicrophoneMuted] = React.useState(true);
+	const [mediaAudioEnabled, setMediaAudioEnabled] = React.useState(true);
+	const [mediaAudioActive, setMediaAudioActive] = React.useState(false);
+	const mediaAudioStreamRef = React.useRef<MediaStream | null>(null);
+	const mediaAudioMessage = (error: unknown) => {
+		if (error instanceof Error && error.name === "RtmLockReleaseError")
+			return t("errors.roomLockRecoveryRequired");
+		if (error instanceof Error && error.name === "RtmLockTimeoutError")
+			return t("errors.roomBusy");
+		if (error instanceof MediaAudioError)
+			return t(
+				error.code === "unsupported"
+					? "mediaAudio.unsupported"
+					: "mediaAudio.noAudio",
+			);
+		if (error instanceof Error && error.name === "NotAllowedError")
+			return t("mediaAudio.cancelled");
+		return error instanceof Error ? error.message : t("mediaAudio.noAudio");
+	};
+	const [mediaError, setMediaError] = React.useState<string | null>(null);
 	const [cameraEnabled, setCameraEnabled] = React.useState(false);
 	const [prestartMicrophoneReady, setPrestartMicrophoneReady] =
 		React.useState(false);
-	const [microphoneDevices, setMicrophoneDevices] = React.useState<
-		MediaDeviceOption[]
-	>([]);
 	const [cameraDevices, setCameraDevices] = React.useState<MediaDeviceOption[]>(
 		[],
 	);
-	const [selectedMicrophoneDeviceId, setSelectedMicrophoneDeviceId] =
-		React.useState("");
 	const [selectedCameraDeviceId, setSelectedCameraDeviceId] =
 		React.useState("");
+	const selectedCameraDeviceIdRef = React.useRef("");
 	const [mediaBusy, setMediaBusy] = React.useState(false);
 	const [displayMode, setDisplayMode] =
 		React.useState<SubtitleDisplayMode>("both");
@@ -531,16 +534,21 @@ function AppRouteScreen() {
 		| "plugin"
 		| "qr"
 		| "advanced"
+		| "preset"
 		| "skin-settings"
 		| "confirm-apply"
 		| "confirm-stop"
 		| null
 	>(null);
+	const [viewerRoomKey, setViewerRoomKey] = React.useState("");
+	const [viewerExpiresAt, setViewerExpiresAt] = React.useState(0);
 	const [viewerUrl, setViewerUrl] = React.useState<string | null>(null);
 	const [viewerLinkLoading, setViewerLinkLoading] = React.useState(false);
 	const [viewerLinkError, setViewerLinkError] = React.useState<string | null>(
 		null,
 	);
+	const [pluginBridgeStatus, setPluginBridgeStatus] =
+		React.useState<PluginBridgeStatusSnapshot>({ status: "idle" });
 	const [brandSettings, setBrandSettings] = React.useState<BrandSettings>(() =>
 		getDefaultBrandSettings(locale),
 	);
@@ -550,13 +558,19 @@ function AppRouteScreen() {
 		null,
 	);
 	const [brandingToast, setBrandingToast] = React.useState<string | null>(null);
-	const [developerModeOpen, setDeveloperModeOpen] = React.useState(false);
+	const [keywordsOverride, setKeywordsOverride] = React.useState<
+		string[] | undefined
+	>(undefined);
+	const [keywordsToast, setKeywordsToast] = React.useState<string | null>(null);
 	const [, setClockTick] = React.useState(Date.now());
 	const uidRef = React.useRef(createHumanUid());
 	const prestartNicknameCacheRef =
 		React.useRef<ParsedPrestartNicknameCache | null>(null);
 	const rtcSessionRef = React.useRef<GroupRtcSession | null>(null);
 	const rtmSessionRef = React.useRef<GroupRtmSession | null>(null);
+	const stopRequestRef = React.useRef<Promise<boolean> | null>(null);
+	const pluginBridgeRef = React.useRef<CaptionPluginBridge | null>(null);
+	const pluginCaptionCacheRef = React.useRef<Map<string, string>>(new Map());
 	const localCameraPreviewRef = React.useRef<LocalCameraPreviewSession | null>(
 		null,
 	);
@@ -579,6 +593,43 @@ function AppRouteScreen() {
 		[playLocalVideoIntoMountedElement],
 	);
 
+	const leaveLocalRoom = React.useCallback(
+		async (ended = false) => {
+			const rtc = rtcSessionRef.current;
+			const rtm = rtmSessionRef.current;
+			const stream = mediaAudioStreamRef.current;
+			const preview = localCameraPreviewRef.current;
+			rtcSessionRef.current = null;
+			rtmSessionRef.current = null;
+
+			mediaAudioStreamRef.current = null;
+			localCameraPreviewRef.current = null;
+			if (ended) pluginBridgeRef.current?.clearCaptions("session-ended");
+			pluginBridgeRef.current?.stop();
+			pluginCaptionCacheRef.current.clear();
+			stopMediaAudio(stream);
+			preview?.close();
+			mediaDeviceController.attachRtcSession(null);
+			setRoomJoined(false);
+			setMetadata(emptyRoomMetadata());
+			setMembers([]);
+			setRemoteRtcUsers([]);
+			setSubtitles([]);
+			setViewerUrl(null);
+			setViewerRoomKey("");
+			setViewerExpiresAt(0);
+			setViewerLinkLoading(false);
+			setMediaAudioActive(false);
+			setCameraEnabled(false);
+			setPrestartMicrophoneReady(false);
+			setActiveOverlay(null);
+			const results = await Promise.allSettled([rtc?.leave(), rtm?.leave()]);
+			const failure = results.find((result) => result.status === "rejected");
+			if (failure?.status === "rejected") throw failure.reason;
+		},
+		[mediaDeviceController.attachRtcSession],
+	);
+
 	React.useEffect(() => {
 		document.body.dataset.page = "product";
 		return () => {
@@ -586,39 +637,27 @@ function AppRouteScreen() {
 		};
 	}, []);
 
-	React.useEffect(() => {
-		syncRawSubtitleLogging(developerMode.enabled);
-	}, [developerMode.enabled]);
-
-	const syncAvailableDevices = React.useCallback(async () => {
+	const syncAvailableCameras = React.useCallback(async () => {
 		const { listAvailableMediaDevices } = await import(
 			"#/lib/stt-group/client/rtc-client"
 		);
-		const { microphones, cameras } = await listAvailableMediaDevices();
-		setMicrophoneDevices(
-			microphones.map((device) => ({
-				...device,
-				label: normalizeDeviceLabel({
-					label: device.label,
-					fallback: t("prestart.defaultMicrophoneName"),
-				}),
-			})),
-		);
-		setCameraDevices(
-			cameras.map((device) => ({
-				...device,
-				label: normalizeDeviceLabel({
-					label: device.label,
-					fallback: t("prestart.defaultCameraName"),
-				}),
-			})),
-		);
-		setSelectedMicrophoneDeviceId(
-			(current) => current || microphones[0]?.deviceId || "",
-		);
-		setSelectedCameraDeviceId(
-			(current) => current || cameras[0]?.deviceId || "",
-		);
+		const { cameras } = await listAvailableMediaDevices();
+		const normalizedCameras = cameras.map((device) => ({
+			...device,
+			label: normalizeDeviceLabel({
+				label: device.label,
+				fallback: t("prestart.defaultCameraName"),
+			}),
+		}));
+		const cameraDeviceId = normalizedCameras.some(
+			(device) => device.deviceId === selectedCameraDeviceIdRef.current,
+		)
+			? selectedCameraDeviceIdRef.current
+			: (normalizedCameras[0]?.deviceId ?? "");
+
+		selectedCameraDeviceIdRef.current = cameraDeviceId;
+		setCameraDevices(normalizedCameras);
+		setSelectedCameraDeviceId(cameraDeviceId);
 	}, [t]);
 
 	React.useEffect(() => {
@@ -661,6 +700,10 @@ function AppRouteScreen() {
 		setBrandSettings(nextBrandSettings);
 		setDraftBrandSettings(nextBrandSettings);
 	}, [locale]);
+
+	React.useEffect(() => {
+		setKeywordsOverride(readKeywordsOverride());
+	}, []);
 
 	React.useEffect(() => {
 		if (roomJoined) {
@@ -719,12 +762,32 @@ function AppRouteScreen() {
 	}, [brandSettings, locale]);
 
 	React.useEffect(() => {
+		const bridge = createCaptionPluginBridge({
+			onStatusChange: setPluginBridgeStatus,
+		});
+		pluginBridgeRef.current = bridge;
+		return () => {
+			bridge.stop();
+			pluginBridgeRef.current = null;
+			pluginCaptionCacheRef.current.clear();
+		};
+	}, []);
+
+	React.useEffect(() => {
 		if (!brandingToast) {
 			return;
 		}
 		const timeoutId = window.setTimeout(() => setBrandingToast(null), 2200);
 		return () => window.clearTimeout(timeoutId);
 	}, [brandingToast]);
+
+	React.useEffect(() => {
+		if (!keywordsToast) {
+			return;
+		}
+		const timeoutId = window.setTimeout(() => setKeywordsToast(null), 2200);
+		return () => window.clearTimeout(timeoutId);
+	}, [keywordsToast]);
 
 	React.useEffect(() => {
 		rtcSessionRef.current?.setPubBotUid(metadata.pubBotUid);
@@ -768,8 +831,23 @@ function AppRouteScreen() {
 	}, [playLocalVideoIntoMountedElement]);
 
 	React.useEffect(() => {
-		void syncAvailableDevices().catch(() => undefined);
-	}, [syncAvailableDevices]);
+		void syncAvailableCameras().catch(() => undefined);
+	}, [syncAvailableCameras]);
+
+	React.useEffect(() => {
+		if (mediaDeviceController.permissionState === "granted") {
+			setPrestartMicrophoneReady(true);
+			return;
+		}
+		if (mediaDeviceController.permissionState === "denied") {
+			setPrestartMicrophoneReady(false);
+			setMicrophoneMuted(true);
+		}
+	}, [mediaDeviceController.permissionState]);
+
+	React.useEffect(() => {
+		setMediaError(mediaDeviceController.error?.message ?? null);
+	}, [mediaDeviceController.error]);
 
 	React.useEffect(() => {
 		const intervalId = window.setInterval(() => setClockTick(Date.now()), 1000);
@@ -778,28 +856,15 @@ function AppRouteScreen() {
 
 	React.useEffect(
 		() => () => {
-			localCameraPreviewRef.current?.close();
-			void rtcSessionRef.current?.leave();
-			void rtmSessionRef.current?.leave();
+			void leaveLocalRoom().catch((error) =>
+				console.error("Room cleanup failed", error),
+			);
 		},
-		[],
+		[leaveLocalRoom],
 	);
 
 	React.useEffect(() => {
-		if (activeOverlay !== "qr") {
-			setViewerUrl(null);
-			setViewerLinkLoading(false);
-			setViewerLinkError(null);
-			return;
-		}
-
-		if (
-			!roomJoined ||
-			metadata.status !== "start" ||
-			!metadata.sessionId ||
-			!metadata.agentId ||
-			!metadata.pubBotUid
-		) {
+		if (!roomJoined || metadata.status !== "start" || !metadata.sessionId) {
 			setViewerUrl(null);
 			setViewerLinkLoading(false);
 			setViewerLinkError(t("room.qrUnavailable"));
@@ -807,6 +872,7 @@ function AppRouteScreen() {
 		}
 
 		let cancelled = false;
+		let refreshTimer: ReturnType<typeof setTimeout>;
 
 		const loadViewerUrl = async () => {
 			try {
@@ -814,22 +880,17 @@ function AppRouteScreen() {
 				setViewerLinkError(null);
 				const response = await requestMobileViewerLink({
 					channelName,
-					sessionId: metadata.sessionId,
-					agentId: metadata.agentId,
-					pubBotUid: metadata.pubBotUid,
-					sourceLanguages,
-					targetLanguages,
-					subtitleRenderMode: developerMode.subtitleRenderMode,
-					subtitleMessageFormat: developerMode.subtitleMessageFormat,
-					brandName: brandSettings.productName,
-					brandLogoUrl: brandSettings.logoAsset?.dataUrl ?? null,
 				});
 				if (!cancelled) {
 					setViewerUrl(response.viewerUrl);
+					setViewerExpiresAt(0);
+					setViewerRoomKey(`${channelName}:${metadata.sessionId}`);
 				}
 			} catch (caughtError) {
 				if (!cancelled) {
 					setViewerUrl(null);
+					setViewerExpiresAt(0);
+					refreshTimer = setTimeout(loadViewerUrl, 15000);
 					setViewerLinkError(
 						caughtError instanceof Error
 							? caughtError.message
@@ -847,63 +908,104 @@ function AppRouteScreen() {
 
 		return () => {
 			cancelled = true;
+			clearTimeout(refreshTimer);
 		};
-	}, [
-		activeOverlay,
-		channelName,
-		developerMode.subtitleMessageFormat,
-		developerMode.subtitleRenderMode,
-		roomJoined,
-		metadata.status,
-		metadata.sessionId,
-		metadata.agentId,
-		metadata.pubBotUid,
-		sourceLanguages,
-		targetLanguages,
-		brandSettings.productName,
-		brandSettings.logoAsset?.dataUrl,
-		t,
-	]);
+	}, [channelName, roomJoined, metadata.status, metadata.sessionId, t]);
 
 	React.useEffect(() => {
-		if (
-			!roomJoined ||
-			metadata.status !== "end" ||
-			metadata.closeReason !== "expired"
-		) {
+		const bridge = pluginBridgeRef.current;
+		if (!bridge) {
 			return;
 		}
 
-		let cancelled = false;
+		if (roomJoined && metadata.status === "stopping") return;
+		if (!roomJoined || metadata.status !== "start") {
+			if (roomJoined && metadata.status === "end")
+				bridge.clearCaptions("session-ended");
+			bridge.stop();
+			pluginCaptionCacheRef.current.clear();
+			return;
+		}
 
-		const leaveEndedSession = async () => {
-			await rtcSessionRef.current?.leave().catch(() => undefined);
-			await rtmSessionRef.current?.leave().catch(() => undefined);
-			if (cancelled) {
-				return;
-			}
-			rtcSessionRef.current = null;
-			rtmSessionRef.current = null;
-			localCameraPreviewRef.current?.close();
-			localCameraPreviewRef.current = null;
-			setRoomJoined(false);
-			setMembers([]);
-			setRemoteRtcUsers([]);
-			setMetadata(emptyRoomMetadata());
-			setSubtitles([]);
-			setMicrophoneMuted(false);
-			setCameraEnabled(false);
-			if (metadata.closeReason === "expired") {
-				setError(t("errors.roomExpiredClosed"));
-			}
-		};
+		bridge.configure({
+			channelName,
+		});
+	}, [channelName, metadata.status, roomJoined]);
 
-		void leaveEndedSession();
+	React.useEffect(() => {
+		if (!roomJoined || metadata.status !== "start") {
+			return;
+		}
+		pluginBridgeRef.current?.sendSessionSnapshot({
+			viewerLink:
+				viewerUrl && viewerRoomKey === `${channelName}:${metadata.sessionId}`
+					? { url: viewerUrl, expiresAt: viewerExpiresAt }
+					: undefined,
+			sourceLanguages,
+			targetLanguages,
+			activeTargetLanguage,
+			contentMode: displayMode === "target" ? "target" : "both",
+			displayRows: 1,
+		});
+	}, [
+		activeTargetLanguage,
+		displayMode,
+		metadata.status,
+		roomJoined,
+		sourceLanguages,
+		targetLanguages,
+		viewerUrl,
+		viewerRoomKey,
+		channelName,
+		metadata.sessionId,
+		viewerExpiresAt,
+	]);
 
-		return () => {
-			cancelled = true;
-		};
-	}, [metadata.closeReason, metadata.status, roomJoined, t]);
+	React.useEffect(() => {
+		if (!roomJoined || metadata.status !== "start") {
+			return;
+		}
+
+		const projectedLines = projectPluginSubtitleLines(
+			subtitles,
+			"append",
+			targetLanguages,
+		);
+		const payloads = projectedLines.map((line) =>
+			toPluginCaptionPayload({
+				channelName,
+				line,
+				members,
+			}),
+		);
+		const updates = buildPluginCaptionUpdates(
+			payloads,
+			pluginCaptionCacheRef.current,
+			getPluginCaptionInvalidations(subtitles, projectedLines),
+		);
+		pluginCaptionCacheRef.current = updates.nextCache;
+
+		for (const lineId of updates.removedLineIds) {
+			pluginBridgeRef.current?.removeCaption(lineId);
+		}
+		for (const payload of updates.upserts) {
+			pluginBridgeRef.current?.sendCaption(payload);
+		}
+	}, [
+		channelName,
+		members,
+		metadata.status,
+		roomJoined,
+		subtitles,
+		targetLanguages,
+	]);
+
+	React.useEffect(() => {
+		if (!roomJoined || metadata.status !== "end") return;
+		if (metadata.closeReason === "expired")
+			setError(t("errors.roomExpiredClosed"));
+		void leaveLocalRoom(true).catch((error) => setError(error.message));
+	}, [roomJoined, metadata.status, metadata.closeReason, leaveLocalRoom, t]);
 
 	const displayName = identity?.displayName ?? "";
 	const effectiveDisplayName = nickname.trim() || displayName;
@@ -936,32 +1038,43 @@ function AppRouteScreen() {
 	const isController = metadata.controllerUserId === uidRef.current;
 	const shouldStopBeforeLeaving =
 		roomJoined &&
-		metadata.status === "start" &&
+		metadata.status !== "end" &&
 		isController &&
 		Boolean(metadata.agentId);
 	const canToggleMedia = !busy && !mediaBusy;
 	const sttRunning = metadata.status === "start";
-	const countdownText =
-		metadata.experienceLimitRemoved === true
-			? t("developerMode.unlimited")
-			: formatCountdown(metadata.startedAt);
+	const countdownText = formatCountdown(metadata.startedAt);
 	const controllerDisplayName =
 		members.find((member) => member.userId === metadata.controllerUserId)
 			?.displayName ??
 		metadata.controllerUserId ??
 		"";
-	const sessionLimitLabel =
-		metadata.experienceLimitRemoved === true
-			? t("developerMode.unlimited")
-			: countdownText;
-	const developerOverrides = buildDeveloperRequestOverrides(
-		developerMode.enabled,
-		developerMode.requestOverrides,
-	);
-	const sttVendor = buildSelectedSttVendorForStart({
-		enabled: developerMode.enabled,
-		sttVendor: developerMode.sttVendor,
-	});
+	const sessionLimitLabel = countdownText;
+	const activeSpeakerId =
+		subtitles.at(-1)?.isFinal === false
+			? subtitles.at(-1)?.speakerUid
+			: undefined;
+	const selectedProject = vendorQx ? "vendor-qx" : undefined;
+
+	const readRoomForJoin = async (
+		rtmSession: Pick<GroupRtmSession, "getMetadata" | "setMetadata">,
+	) => {
+		const current = await rtmSession.getMetadata();
+		if (current.agentId && current.status !== "end") {
+			const result = current.rtcEnvironment
+				? await requestSttSessionStatus(current.agentId, current.rtcEnvironment)
+				: await requestSttSessionStatus(current.agentId);
+			if (result.status === "STOPPED" || result.status === "FAILED") {
+				const ended: SttRoomMetadata = {
+					status: "end",
+					sessionId: current.sessionId,
+				};
+				await rtmSession.setMetadata(ended);
+				return ended;
+			}
+		}
+		return current;
+	};
 
 	const startSttAsController = async (
 		rtmSession: GroupRtmSession,
@@ -969,7 +1082,7 @@ function AppRouteScreen() {
 		languageSelection: ValidRoomLanguageSelection,
 	) => {
 		await rtmSession.withSttLock(async () => {
-			const currentMetadata = await rtmSession.getMetadata();
+			const currentMetadata = await readRoomForJoin(rtmSession);
 			if (currentMetadata.status === "start") {
 				return;
 			}
@@ -982,13 +1095,14 @@ function AppRouteScreen() {
 			}
 
 			await rtmSession.setMetadata({
-				...currentMetadata,
 				status: "starting",
+				...(selectedProject ? { rtcEnvironment: selectedProject } : {}),
 				controllerUserId: uidRef.current,
 				recognitionMode: languageSelection.recognitionMode,
 				sourceLanguages: languageSelection.sourceLanguages,
 				targetLanguages: languageSelection.targetLanguages,
 			});
+			let createdAgentId: string | undefined;
 			try {
 				const response = await requestStartSttSession({
 					channelName: normalizedChannelName,
@@ -997,12 +1111,40 @@ function AppRouteScreen() {
 					recognitionMode: languageSelection.recognitionMode,
 					sourceLanguages: languageSelection.sourceLanguages,
 					targetLanguages: languageSelection.targetLanguages,
-					enableJsonProtocol: developerMode.subtitleMessageFormat === "json",
-					sttVendor,
-					developerOverrides,
+
+					viewerConfiguration: {
+						subtitleRenderMode: "append",
+						subtitleMessageFormat: "pb",
+						brandName: brandSettings.productName,
+						brandLogoUrl: brandSettings.logoAsset?.dataUrl ?? null,
+					},
+					rtcEnvironment: selectedProject,
+					...buildKeywordsForStart(keywordsOverride),
 				});
-				await rtmSession.setMetadata(buildStartedRoomMetadata(response));
+				createdAgentId = response.agentId;
+
+				const startedMetadata = {
+					...buildStartedRoomMetadata(response),
+					...(selectedProject ? { rtcEnvironment: selectedProject } : {}),
+				};
+				// Retry only the same metadata publication, never create another task.
+				await rtmSession
+					.setMetadata(startedMetadata)
+					.catch(() => rtmSession.setMetadata(startedMetadata));
 			} catch (caughtError) {
+				if (createdAgentId)
+					await requestStopSttSession({
+						agentId: createdAgentId,
+						rtcEnvironment: selectedProject,
+						controllerUserId: uidRef.current,
+						roomControllerUserId: uidRef.current,
+					}).catch((error) =>
+						console.error(
+							"Failed to stop unpublished STT task",
+							createdAgentId,
+							error,
+						),
+					);
 				const message =
 					caughtError instanceof Error
 						? caughtError.message
@@ -1045,18 +1187,36 @@ function AppRouteScreen() {
 			return;
 		}
 
+		// RTM 2.3.0 remembers constructed UIDs even after logout, including failed joins.
+		uidRef.current = createHumanUid();
 		setBusy(true);
 		setError(null);
+		setMediaError(null);
 		try {
+			// Preserve the click's transient activation for the browser share picker.
+			if (mediaAudioEnabled) {
+				try {
+					mediaAudioStreamRef.current = await captureMediaAudio();
+				} catch (captureError) {
+					if (
+						!(captureError instanceof MediaAudioError) ||
+						captureError.code !== "no-audio"
+					)
+						throw captureError;
+					// Missing shared audio must not prevent the room from starting.
+					// The in-room capture action can attach it to this RTC session later.
+					setMediaError(t("mediaAudio.pending"));
+				}
+			}
 			const [{ joinGroupRtcSession }, { joinGroupRtmSession }] =
 				await Promise.all([
 					import("#/lib/stt-group/client/rtc-client"),
 					import("#/lib/stt-group/client/rtm-client"),
 				]);
 			const rtmToken = await requestRtmToken({ userId: uidRef.current });
-			const initialMicrophoneEnabled =
-				prestartMicrophoneReady && !microphoneMuted;
+			const initialMicrophoneEnabled = !microphoneMuted;
 			const shouldEnableCameraAfterJoin = cameraEnabled;
+			let joinedRtm: GroupRtmSession | undefined;
 			const rtmSession = await joinGroupRtmSession({
 				appId: rtmToken.appId,
 				userId: uidRef.current,
@@ -1064,9 +1224,37 @@ function AppRouteScreen() {
 				token: rtmToken.token,
 				channelName: normalizedChannelName,
 				displayName: effectiveDisplayName,
-				onMembers: setMembers,
-				onMetadata: setMetadata,
+				prepareRoom: readRoomForJoin,
+				getRtcUserIds: () => {
+					const rtc = rtcSessionRef.current;
+					if (
+						!joinedRtm ||
+						rtmSessionRef.current !== joinedRtm ||
+						rtc?.client.connectionState !== "CONNECTED"
+					)
+						return undefined;
+					return rtc.client.remoteUsers.map((user) => String(user.uid));
+				},
+				onAdmissionRejected: (error) => {
+					if (!joinedRtm || rtmSessionRef.current !== joinedRtm) return;
+					setError(error.message);
+					void leaveLocalRoom().catch((error) => setError(error.message));
+				},
+				onLockReleaseFailed: (error) => {
+					if (!joinedRtm || rtmSessionRef.current !== joinedRtm) return;
+					error.message = t("errors.roomLockRecoveryRequired");
+					setError(error.message);
+				},
+				onMembers: (value) => {
+					if (!joinedRtm || rtmSessionRef.current === joinedRtm)
+						setMembers(value);
+				},
+				onMetadata: (value) => {
+					if (!joinedRtm || rtmSessionRef.current === joinedRtm)
+						setMetadata(value);
+				},
 			});
+			joinedRtm = rtmSession;
 			rtmSessionRef.current = rtmSession;
 			const latestMetadata = await rtmSession.getMetadata();
 			const roomAction = resolvePrestartRoomAction({
@@ -1078,32 +1266,73 @@ function AppRouteScreen() {
 			if (roomAction.kind === "reject") {
 				throw new Error(roomAction.message);
 			}
+			const rtcEnvironment =
+				roomAction.kind === "start"
+					? selectedProject
+					: latestMetadata.rtcEnvironment;
+
 			const rtcToken = await requestRtcToken({
 				channelName: normalizedChannelName,
 				uid: uidRef.current,
-				developerOverrides,
+				rtcEnvironment,
 			});
+			if (rtmSessionRef.current !== rtmSession) return;
+			let joinedRtc: GroupRtcSession | undefined;
 			const rtcSession = await joinGroupRtcSession({
 				appId: rtcToken.appId,
 				channelName: normalizedChannelName,
 				uid: Number(rtcToken.uid),
 				token: rtcToken.token,
-				pubBotUid: metadata.pubBotUid,
+				pubBotUid: latestMetadata.pubBotUid,
 				initialMicrophoneEnabled,
-				subtitleMessageFormat: developerMode.subtitleMessageFormat,
+				mediaAudioStream: mediaAudioStreamRef.current,
+				onMediaAudioEnded: () => {
+					mediaAudioStreamRef.current = null;
+					setMediaAudioActive(false);
+					setMediaError(t("mediaAudio.ended"));
+				},
+				cameraDeviceId: selectedCameraDeviceIdRef.current || undefined,
+				microphoneDeviceId: mediaDeviceController.activeDeviceId,
+				subtitleMessageFormat: "pb",
 				onSubtitle: (message) => {
+					if (
+						rtmSessionRef.current !== rtmSession ||
+						(joinedRtc && rtcSessionRef.current !== joinedRtc)
+					)
+						return;
 					setSubtitles((current) =>
-						reduceSubtitleMessage(
-							current,
-							message,
-							Date.now(),
-							developerMode.subtitleRenderMode,
-						),
+						reduceSubtitleMessage(current, message, Date.now(), "append"),
 					);
 				},
-				onRemoteUsersChange: setRemoteRtcUsers,
+				onRemoteUsersChange: (value) => {
+					if (
+						rtmSessionRef.current === rtmSession &&
+						(!joinedRtc || rtcSessionRef.current === joinedRtc)
+					)
+						setRemoteRtcUsers(value);
+				},
+				onRtcPresenceChange: () => {
+					if (
+						rtmSessionRef.current !== rtmSession ||
+						!joinedRtc ||
+						rtcSessionRef.current !== joinedRtc
+					)
+						return;
+					void rtmSession
+						.reconcileAdmission()
+						.catch((error) =>
+							console.warn("Room admission reconciliation failed", error),
+						);
+				},
 			});
+			if (rtmSessionRef.current !== rtmSession) {
+				await rtcSession.leave();
+				return;
+			}
+			joinedRtc = rtcSession;
 			rtcSessionRef.current = rtcSession;
+			setMediaAudioActive(Boolean(mediaAudioStreamRef.current));
+			mediaDeviceController.attachRtcSession(rtcSession);
 			if (roomAction.kind === "start") {
 				await startSttAsController(
 					rtmSession,
@@ -1111,7 +1340,18 @@ function AppRouteScreen() {
 					roomAction.languageSelection,
 				);
 			}
+			if (rtmSessionRef.current !== rtmSession) return;
 			const activeMetadata = await rtmSession.getMetadata();
+			if (rtmSessionRef.current !== rtmSession) return;
+			if (activeMetadata.status === "end") {
+				await leaveLocalRoom(true);
+				return;
+			}
+			if ((activeMetadata.rtcEnvironment ?? "") !== (rtcEnvironment ?? "")) {
+				throw new Error(t("errors.channelStarting"));
+			}
+			await rtmSession.ensureAdmission();
+			if (rtmSessionRef.current !== rtmSession) return;
 			rtcSession.setPubBotUid(activeMetadata.pubBotUid);
 			setMicrophoneMuted(!initialMicrophoneEnabled);
 			if (shouldEnableCameraAfterJoin) {
@@ -1120,23 +1360,16 @@ function AppRouteScreen() {
 				await rtcSession.setCameraEnabled(true, localVideoElementRef.current);
 			}
 
+			if (rtmSessionRef.current !== rtmSession) return;
 			setMetadata(activeMetadata);
 			setChannelName(normalizedChannelName);
 			setRoomJoined(true);
 			setSubtitles([]);
 		} catch (caughtError) {
-			setError(
-				caughtError instanceof Error
-					? caughtError.message
-					: t("room.joinRoomFailed"),
+			setError(mediaAudioMessage(caughtError));
+			await leaveLocalRoom().catch((error) =>
+				console.error("Room cleanup failed", error),
 			);
-			await rtcSessionRef.current?.leave().catch(() => undefined);
-			await rtmSessionRef.current?.leave().catch(() => undefined);
-			rtcSessionRef.current = null;
-			rtmSessionRef.current = null;
-			setMembers([]);
-			setRemoteRtcUsers([]);
-			setMetadata(emptyRoomMetadata());
 		} finally {
 			setBusy(false);
 		}
@@ -1145,33 +1378,22 @@ function AppRouteScreen() {
 	const handleLeaveRoom = async () => {
 		setBusy(true);
 		setError(null);
+		let ended = false;
 		try {
-			if (
-				rtmSessionRef.current &&
-				metadata.agentId &&
-				metadata.status === "start" &&
-				isController
-			) {
-				await stopSttAsController(rtmSessionRef.current, metadata, "manual");
+			if (rtmSessionRef.current && shouldStopBeforeLeaving) {
+				ended = await stopSttAsController(
+					rtmSessionRef.current,
+					metadata,
+					"manual",
+				);
 			}
-			await rtcSessionRef.current?.leave();
-			await rtmSessionRef.current?.leave();
-			rtcSessionRef.current = null;
-			rtmSessionRef.current = null;
-			localCameraPreviewRef.current?.close();
-			localCameraPreviewRef.current = null;
-			setRoomJoined(false);
-			setMembers([]);
-			setRemoteRtcUsers([]);
-			setMetadata(emptyRoomMetadata());
-			setSubtitles([]);
-			setMicrophoneMuted(false);
-			setCameraEnabled(false);
-			setPrestartMicrophoneReady(false);
-		} catch (caughtError) {
+			await leaveLocalRoom(ended).catch((error) =>
+				console.error("Room cleanup failed", error),
+			);
+		} catch (error) {
 			setError(
-				caughtError instanceof Error
-					? caughtError.message
+				error instanceof Error
+					? mediaAudioMessage(error)
 					: t("room.leaveRoomFailed"),
 			);
 		} finally {
@@ -1179,29 +1401,48 @@ function AppRouteScreen() {
 		}
 	};
 
-	const handleToggleMicrophone = async () => {
-		if (!rtcSessionRef.current) {
-			if (!prestartMicrophoneReady) {
-				setPrestartMicrophoneReady(true);
-				setMicrophoneMuted(false);
+	const handleToggleMediaAudio = async () => {
+		const session = rtcSessionRef.current;
+		if (!session || mediaBusy || busy) return;
+		setMediaBusy(true);
+		setMediaError(null);
+		let stream: MediaStream | null = null;
+		try {
+			if (!mediaAudioActive) stream = await captureMediaAudio();
+			if (rtcSessionRef.current !== session) {
+				stopMediaAudio(stream);
 				return;
 			}
-			setMicrophoneMuted((current) => {
-				const nextMuted = !current;
-				setPrestartMicrophoneReady(!nextMuted);
-				return nextMuted;
-			});
+			await session.setMediaAudioStream(stream);
+			mediaAudioStreamRef.current = stream;
+			setMediaAudioActive(
+				Boolean(
+					stream?.getAudioTracks().some((track) => track.readyState === "live"),
+				),
+			);
+		} catch (error) {
+			stopMediaAudio(stream);
+			setMediaError(mediaAudioMessage(error));
+		} finally {
+			setMediaBusy(false);
+		}
+	};
+
+	const handleToggleMicrophone = async () => {
+		if (!rtcSessionRef.current) {
+			setMicrophoneMuted((current) => !current);
+			setMediaError(null);
 			return;
 		}
 
 		const nextMuted = !microphoneMuted;
 		setMediaBusy(true);
-		setError(null);
+		setMediaError(null);
 		try {
 			await rtcSessionRef.current.setMicrophoneMuted(nextMuted);
 			setMicrophoneMuted(nextMuted);
 		} catch (caughtError) {
-			setError(
+			setMediaError(
 				caughtError instanceof Error
 					? caughtError.message
 					: t("room.toggleMicFailed"),
@@ -1211,17 +1452,35 @@ function AppRouteScreen() {
 		}
 	};
 
+	const handleSelectCameraDevice = async (deviceId: string) => {
+		setMediaBusy(true);
+		setMediaError(null);
+		try {
+			await rtcSessionRef.current?.setCameraDevice?.(deviceId);
+			await localCameraPreviewRef.current?.setDevice(deviceId);
+			selectedCameraDeviceIdRef.current = deviceId;
+			setSelectedCameraDeviceId(deviceId);
+		} catch (error) {
+			setMediaError(
+				error instanceof Error ? error.message : t("room.toggleCameraFailed"),
+			);
+		} finally {
+			setMediaBusy(false);
+		}
+	};
 	const handleToggleCamera = async () => {
 		if (!rtcSessionRef.current) {
 			const nextEnabled = !cameraEnabled;
 			setMediaBusy(true);
-			setError(null);
+			setMediaError(null);
 			try {
 				if (nextEnabled) {
 					const { createLocalCameraPreviewSession } = await import(
 						"#/lib/stt-group/client/rtc-client"
 					);
-					const previewSession = await createLocalCameraPreviewSession();
+					const previewSession = await createLocalCameraPreviewSession(
+						selectedCameraDeviceIdRef.current || undefined,
+					);
 					localCameraPreviewRef.current?.close();
 					localCameraPreviewRef.current = previewSession;
 					previewSession.play(localVideoElementRef.current);
@@ -1230,9 +1489,9 @@ function AppRouteScreen() {
 					localCameraPreviewRef.current = null;
 				}
 				setCameraEnabled(nextEnabled);
-				await syncAvailableDevices();
+				await syncAvailableCameras();
 			} catch (caughtError) {
-				setError(
+				setMediaError(
 					caughtError instanceof Error
 						? caughtError.message
 						: t("room.toggleCameraFailed"),
@@ -1245,16 +1504,16 @@ function AppRouteScreen() {
 
 		const nextEnabled = !cameraEnabled;
 		setMediaBusy(true);
-		setError(null);
+		setMediaError(null);
 		try {
 			await rtcSessionRef.current.setCameraEnabled(
 				nextEnabled,
 				localVideoElementRef.current,
 			);
 			setCameraEnabled(nextEnabled);
-			await syncAvailableDevices();
+			await syncAvailableCameras();
 		} catch (caughtError) {
-			setError(
+			setMediaError(
 				caughtError instanceof Error
 					? caughtError.message
 					: t("room.toggleCameraFailed"),
@@ -1265,72 +1524,81 @@ function AppRouteScreen() {
 	};
 
 	const stopSttAsController = React.useCallback(
-		async (
+		(
 			rtmSession: GroupRtmSession,
-			currentMetadata: SttRoomMetadata,
+			expected: SttRoomMetadata,
 			closeReason: SttRoomCloseReason,
 		) => {
-			await rtmSession.withSttLock(async () => {
-				await rtmSession.setMetadata({
-					...currentMetadata,
-					status: "stopping",
+			if (stopRequestRef.current) return stopRequestRef.current;
+			const request = (async () => {
+				const controllerUserId = uidRef.current;
+				assertControllerCanStop({
+					controllerUserId,
+					roomControllerUserId: expected.controllerUserId ?? "",
 				});
+
+				await requestStopSttSession({
+					agentId: expected.agentId ?? "",
+
+					...(expected.rtcEnvironment
+						? { rtcEnvironment: expected.rtcEnvironment }
+						: {}),
+					controllerUserId,
+					roomControllerUserId: expected.controllerUserId ?? "",
+				});
+				// Stop success is final; RTM notification failure must not undo it.
+				pluginBridgeRef.current?.clearCaptions("session-ended");
+				pluginBridgeRef.current?.stop();
+				pluginCaptionCacheRef.current.clear();
 				try {
-					await requestStopSttSession({
-						agentId: currentMetadata.agentId ?? "",
-						controllerUserId: uidRef.current,
-						roomControllerUserId: currentMetadata.controllerUserId ?? "",
-					});
 					await rtmSession.setMetadata({
 						status: "end",
+						sessionId: expected.sessionId,
 						closeReason,
 					});
-				} catch (caughtError) {
-					const message =
-						caughtError instanceof Error
-							? caughtError.message
-							: t("room.stopSttFailed");
-					await rtmSession.setMetadata({
-						...currentMetadata,
-						status: "error",
-						error: message,
-					});
-					throw caughtError;
+				} catch (error) {
+					setError(
+						error instanceof Error ? error.message : t("room.leaveRoomFailed"),
+					);
 				}
+				return true;
+			})();
+			const pending = request.finally(() => {
+				stopRequestRef.current = null;
 			});
+			stopRequestRef.current = pending;
+			return pending;
 		},
 		[t],
 	);
 
-	React.useEffect(() => {
-		if (
-			!roomJoined ||
-			!isController ||
-			metadata.status !== "start" ||
-			!metadata.startedAt ||
-			metadata.experienceLimitRemoved === true ||
-			!rtmSessionRef.current
-		) {
-			return;
-		}
-
-		const remainingMs =
-			metadata.startedAt + DEFAULT_EXPERIENCE_SECONDS * 1000 - Date.now();
-
-		if (remainingMs <= 0) {
-			void stopSttAsController(rtmSessionRef.current, metadata, "expired");
-			return;
-		}
-
-		const timeoutId = window.setTimeout(() => {
-			if (!rtmSessionRef.current) {
-				return;
+	const expireRoom = React.useCallback(
+		async (
+			session: GroupRtmSession,
+			current: SttRoomMetadata,
+			reason: "expired",
+		) => {
+			try {
+				await stopSttAsController(session, current, reason);
+				await leaveLocalRoom(true).catch((error) =>
+					console.error("Room cleanup failed", error),
+				);
+			} catch (error) {
+				setError(
+					error instanceof Error ? error.message : t("room.stopSttFailed"),
+				);
 			}
-			void stopSttAsController(rtmSessionRef.current, metadata, "expired");
-		}, remainingMs);
+		},
+		[stopSttAsController, leaveLocalRoom, t],
+	);
 
-		return () => window.clearTimeout(timeoutId);
-	}, [isController, metadata, roomJoined, stopSttAsController]);
+	useRoomExperienceLimit({
+		active: roomJoined && isController,
+
+		metadata,
+		session: rtmSessionRef.current,
+		onExpire: expireRoom,
+	});
 
 	const handleLogout = () => {
 		redirectToAuthLogout();
@@ -1397,6 +1665,16 @@ function AppRouteScreen() {
 		setBrandingToast(t("branding.skinSettingsSaved"));
 	};
 
+	const handleConfirmKeywords = (keywords: string[]) => {
+		setError(null);
+		if (!writeKeywordsOverride(keywords)) {
+			setError(t("errors.keywordsSaveFailed"));
+			return;
+		}
+		setKeywordsOverride(keywords);
+		setKeywordsToast(t("overlays.keywordsSaved"));
+	};
+
 	const handleConfirmedStop = () => {
 		setActiveOverlay(null);
 		void handleLeaveRoom();
@@ -1444,70 +1722,6 @@ function AppRouteScreen() {
 		setTargetLanguages(languages);
 	};
 
-	const handleExportSourceVtt = async () => {
-		if (!metadata.sessionId) {
-			setError(t("errors.noVttAvailable"));
-			return;
-		}
-
-		try {
-			setError(null);
-			await listSessionVtt({
-				channelName,
-				sessionId: metadata.sessionId,
-				type: "source",
-			});
-			const blob = await downloadSessionVttZip({
-				channelName,
-				sessionId: metadata.sessionId,
-				type: "source",
-			});
-			downloadBlobFile({
-				blob,
-				filename: `${channelName}-source-vtt.zip`,
-			});
-		} catch (caughtError) {
-			setError(
-				caughtError instanceof Error
-					? caughtError.message
-					: t("errors.noVttAvailable"),
-			);
-		}
-	};
-
-	const handleExportTargetVtt = async () => {
-		if (!metadata.sessionId) {
-			setError(t("errors.noVttAvailable"));
-			return;
-		}
-
-		try {
-			setError(null);
-			await listSessionVtt({
-				channelName,
-				sessionId: metadata.sessionId,
-				type: "target",
-				targetLanguage: targetLanguages[0],
-			});
-			const blob = await downloadSessionVttZip({
-				channelName,
-				sessionId: metadata.sessionId,
-				type: "target",
-				targetLanguage: targetLanguages[0],
-			});
-			downloadBlobFile({
-				blob,
-				filename: `${channelName}-target-vtt.zip`,
-			});
-		} catch (caughtError) {
-			setError(
-				caughtError instanceof Error
-					? caughtError.message
-					: t("errors.noVttAvailable"),
-			);
-		}
-	};
-
 	const productStage = (
 		<SubtitleStage
 			roomJoined={roomJoined}
@@ -1515,15 +1729,12 @@ function AppRouteScreen() {
 			sourceLanguages={sourceLanguages}
 			targetLanguages={targetLanguages}
 			activeTargetLanguage={activeTargetLanguage}
-			subtitleRenderMode={developerMode.subtitleRenderMode}
+			subtitleRenderMode={"append"}
 			displayMode={displayMode}
 			lines={subtitles}
 			members={members}
-			showVttExport={developerMode.enabled && developerMode.showVttExport}
 			onDisplayModeChange={setDisplayMode}
 			onActiveTargetLanguageChange={setActiveTargetLanguage}
-			onExportSourceVtt={handleExportSourceVtt}
-			onExportTargetVtt={handleExportTargetVtt}
 		/>
 	);
 
@@ -1535,14 +1746,13 @@ function AppRouteScreen() {
 		forceCanStart?: boolean;
 	} = {}) => (
 		<PrestartPanel
+			microphoneControl={mediaDeviceController}
 			mode={prestartMode}
 			channelName={channelName}
 			nickname={nickname}
 			recognitionMode={prestartRecognitionMode}
 			sourceLanguages={sourceLanguages}
 			targetLanguages={targetLanguages}
-			microphoneDevices={microphoneDevices}
-			selectedMicrophoneDeviceId={selectedMicrophoneDeviceId}
 			cameraDevices={cameraDevices}
 			selectedCameraDeviceId={selectedCameraDeviceId}
 			subtitleDisplayMode={displayMode}
@@ -1551,14 +1761,17 @@ function AppRouteScreen() {
 			microphoneMuted={microphoneMuted}
 			cameraEnabled={cameraEnabled}
 			microphoneReady={prestartMicrophoneReady}
+			mediaAudioEnabled={mediaAudioEnabled}
+			onMediaAudioEnabledChange={setMediaAudioEnabled}
+			mediaBusy={mediaBusy}
+			mediaError={mediaError}
 			onChannelNameChange={setChannelName}
 			onNicknameChange={handleNicknameChange}
 			onRecognitionModeChange={handleRecognitionModeChange}
 			onSourceLanguagesChange={handleSourceLanguagesChange}
 			onTargetLanguagesChange={handleTargetLanguagesChange}
 			onSubtitleDisplayModeChange={setDisplayMode}
-			onSelectMicrophoneDevice={setSelectedMicrophoneDeviceId}
-			onSelectCameraDevice={setSelectedCameraDeviceId}
+			onSelectCameraDevice={handleSelectCameraDevice}
 			onToggleMicrophone={handleToggleMicrophone}
 			onToggleCamera={handleToggleCamera}
 			onStart={handleJoinRoom}
@@ -1574,6 +1787,7 @@ function AppRouteScreen() {
 			members={members}
 			remoteRtcUsers={remoteRtcUsers}
 			localUserId={uidRef.current}
+			activeSpeakerId={activeSpeakerId}
 			controllerUserId={metadata.controllerUserId}
 			controllerDisplayName={controllerDisplayName}
 			sessionLimitLabel={sessionLimitLabel}
@@ -1612,9 +1826,6 @@ function AppRouteScreen() {
 			roomJoined={roomJoined}
 			sttRunning={sttRunning}
 			countdownText={countdownText}
-			developerModeUnlocked={developerMode.unlocked}
-			developerModeEnabled={developerMode.enabled}
-			developerModeBadgeLabel={t("developerMode.badge")}
 			sidePanelVisible={sidePanelVisible}
 			onBack={() => {
 				window.location.href = "/";
@@ -1623,21 +1834,26 @@ function AppRouteScreen() {
 			onLogout={handleLogout}
 			onOpenPlugin={() => setActiveOverlay("plugin")}
 			onOpenQr={() => setActiveOverlay("qr")}
+			onOpenPreset={
+				presetsAvailable ? () => setActiveOverlay("preset") : undefined
+			}
 			onOpenSkinSettings={handleOpenSkinSettings}
-			onDeveloperModeEntry={() => {
-				unlock();
-				setDeveloperModeOpen(true);
-			}}
-			onOpenDeveloperMode={() => setDeveloperModeOpen(true)}
 			stage={productStage}
 			side={productSide}
 			dock={
 				<ControlDock
+					microphoneControl={mediaDeviceController}
 					visible={roomJoined}
+					mediaAudioActive={mediaAudioActive}
+					onToggleMediaAudio={handleToggleMediaAudio}
 					microphoneMuted={microphoneMuted}
 					cameraEnabled={cameraEnabled}
-					busy={busy || !canToggleMedia}
+					busy={busy || mediaBusy || (roomJoined && !canToggleMedia)}
 					canStop={roomJoined}
+					errorMessage={mediaError}
+					cameraDevices={cameraDevices}
+					selectedCameraDeviceId={selectedCameraDeviceId}
+					onSelectCameraDevice={handleSelectCameraDevice}
 					onToggleMicrophone={handleToggleMicrophone}
 					onToggleCamera={handleToggleCamera}
 					onStop={handleStopRequest}
@@ -1645,53 +1861,22 @@ function AppRouteScreen() {
 			}
 			overlays={
 				<>
-					<DeveloperModePanel
-						open={developerModeOpen}
-						onClose={() => setDeveloperModeOpen(false)}
-						canRemoveExperienceLimit={
-							roomJoined && metadata.status === "start" && isController
-						}
-						experienceLimitAlreadyRemoved={
-							metadata.experienceLimitRemoved === true
-						}
-						onRemoveExperienceLimit={() => {
-							if (
-								!rtmSessionRef.current ||
-								metadata.status !== "start" ||
-								!isController
-							) {
-								return;
-							}
-							setError(null);
-							void rtmSessionRef.current
-								.withSttLock(async () => {
-									const latestMetadata =
-										await rtmSessionRef.current?.getMetadata();
-									if (!latestMetadata || latestMetadata.status !== "start") {
-										return;
-									}
-									await rtmSessionRef.current?.setMetadata({
-										...latestMetadata,
-										experienceLimitRemoved: true,
-									});
-								})
-								.catch((caughtError) => {
-									setError(
-										caughtError instanceof Error
-											? caughtError.message
-											: t("errors.removeExperienceLimitFailed"),
-									);
-								});
-						}}
-					/>
 					<AccessOverlays
 						channelName={channelName}
 						activeOverlay={activeOverlay}
+						vendorQx={vendorQx}
+						onVendorQxChange={changeVendorQx}
 						brandSettings={draftBrandSettings}
 						pendingLogoFile={pendingLogoFile}
 						viewerUrl={viewerUrl}
 						viewerLinkLoading={viewerLinkLoading}
 						viewerLinkError={viewerLinkError}
+						pluginConnectionStatus={getPluginBridgeStatusLabel(
+							pluginBridgeStatus,
+							t,
+						)}
+						keywordsOverride={keywordsOverride}
+						onConfirmKeywords={handleConfirmKeywords}
 						onBrandSettingsChange={(next) =>
 							setDraftBrandSettings(createBrandSettings(next, locale))
 						}
@@ -1706,8 +1891,21 @@ function AppRouteScreen() {
 					{brandingToast ? (
 						<div className="toast success">{brandingToast}</div>
 					) : null}
+					{keywordsToast ? (
+						<div className="toast success">{keywordsToast}</div>
+					) : null}
+
+					{mediaDeviceController.showDeviceSwitchNotice ? (
+						<output className="toast info" aria-live="polite">
+							{t(
+								mediaDeviceController.deviceSwitchNotice === "fallback"
+									? "room.audioDeviceFallback"
+									: "room.audioDeviceSwitched",
+							)}
+						</output>
+					) : null}
 					{error ? <div className="toast error">{error}</div> : null}
-					{metadata.error ? (
+					{metadata.error && metadata.error !== error ? (
 						<div className="toast warning">{metadata.error}</div>
 					) : null}
 					{metadata.startedAt ? (

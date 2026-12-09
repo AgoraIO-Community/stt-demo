@@ -1,3 +1,4 @@
+import AgoraToken from "agora-token";
 import { createServerFetch } from "#/lib/server/http-log";
 import {
 	createSessionId,
@@ -9,10 +10,12 @@ import { validateLanguageSelection } from "../languages";
 import {
 	buildCaptionFileNamePrefixList,
 	mapCaptionProviderToShengwangVendor,
-} from "./caption-storage";
+} from "./caption-prefix";
 import type { AgoraServerConfig } from "./env";
 import { getAgoraServerConfig } from "./env";
 import { createRtcToken } from "./tokens";
+
+const { RtcRole, RtcTokenBuilder } = AgoraToken;
 
 export type ShengwangJoinResponse = {
 	agent_id: string;
@@ -46,6 +49,8 @@ const basicAuthHeader = ({
 		`${sttRestAuthKey}:${sttRestAuthSecret}`,
 	).toString("base64")}`;
 };
+
+const STT_JOIN_TOKEN_TTL_SECONDS = 300;
 
 const parseJsonObject = (text: string) => {
 	if (!text) {
@@ -93,59 +98,6 @@ const assertJsonResponse = async (response: Response) => {
 	return data as Record<string, unknown>;
 };
 
-const redactAuthHeader = (value: string) =>
-	value.startsWith("Basic ") ? "Basic [REDACTED]" : "[REDACTED]";
-
-const logSttJoinRequest = ({
-	url,
-	headers,
-	body,
-}: {
-	url: string;
-	headers: Record<string, string>;
-	body: Record<string, unknown>;
-}) => {
-	console.info(
-		`[stt-demo] Shengwang STT join request ${JSON.stringify(
-			{
-				url,
-				method: "POST",
-				headers: {
-					...headers,
-					...(headers.Authorization
-						? { Authorization: redactAuthHeader(headers.Authorization) }
-						: {}),
-				},
-				body,
-			},
-			null,
-			2,
-		)}`,
-	);
-};
-
-const buildSttExtensionParams = ({
-	sttVendor,
-	sttVendorAsrParams,
-}: {
-	sttVendor: SttSessionStartRequest["sttVendor"];
-	sttVendorAsrParams: AgoraServerConfig["sttVendorAsrParams"];
-}) => {
-	if (!sttVendor) {
-		return undefined;
-	}
-
-	const params = sttVendorAsrParams[sttVendor];
-	return {
-		enable_dump: true,
-		dump_level: "full",
-		asr: {
-			vendor: sttVendor,
-			...(params ? { params } : {}),
-		},
-	};
-};
-
 export const startSttSession = async (
 	request: SttSessionStartRequest,
 	config: AgoraServerConfig = getAgoraServerConfig(),
@@ -167,10 +119,6 @@ export const startSttSession = async (
 
 	const sessionId = createSessionId();
 	const { subBotUid, pubBotUid } = config;
-	const extensionParams = buildSttExtensionParams({
-		sttVendor: request.sttVendor,
-		sttVendorAsrParams: config.sttVendorAsrParams,
-	});
 	const botTokenConfig = config.usesDynamicToken
 		? {
 				subBotToken: createRtcToken({
@@ -185,14 +133,16 @@ export const startSttSession = async (
 				}).token,
 			}
 		: {};
+	const sttKeywords =
+		request.keywords !== undefined ? request.keywords : config.sttKeywords;
 
 	const body = {
 		languages: sourceLanguages,
-		...(config.sttKeywords.length > 0 ? { keywords: config.sttKeywords } : {}),
+		...(sttKeywords.length > 0 ? { keywords: sttKeywords } : {}),
 		name: `stt-group-${sessionId}`,
 		maxIdleTime: config.maxIdleTimeSeconds,
 		...(config.sttGraphId ? { graph_id: config.sttGraphId } : {}),
-		...(extensionParams ? { extensionParams } : {}),
+
 		...(config.captionStorage
 			? {
 					captionConfig: {
@@ -218,9 +168,7 @@ export const startSttSession = async (
 			channelName: request.channelName,
 			subBotUid,
 			pubBotUid,
-			...(request.enableJsonProtocol === true
-				? { enableJsonProtocol: true }
-				: {}),
+
 			...botTokenConfig,
 		},
 		translateConfig: {
@@ -234,18 +182,31 @@ export const startSttSession = async (
 						})),
 		},
 	};
+	const joinToken =
+		!config.sttRestBasicAuth && config.usesDynamicToken
+			? RtcTokenBuilder.buildTokenWithUid(
+					config.appId,
+					config.appCertificate,
+					request.channelName,
+					Number(subBotUid),
+					RtcRole.SUBSCRIBER,
+					STT_JOIN_TOKEN_TTL_SECONDS,
+					STT_JOIN_TOKEN_TTL_SECONDS,
+				)
+			: undefined;
+	if (joinToken === "") {
+		throw new Error(
+			"Invalid RTC App ID or App Certificate for STT REST authentication",
+		);
+	}
+	const authorization = joinToken
+		? `agora token="${joinToken}"`
+		: basicAuthHeader(config);
 	const joinUrl = `${config.sttRestBaseUrl}/projects/${config.appId}/join`;
 	const headers = {
-		Authorization: basicAuthHeader(config),
+		Authorization: authorization,
 		"Content-Type": "application/json",
-		...(config.requestHeaders ?? {}),
 	};
-
-	logSttJoinRequest({
-		url: joinUrl,
-		headers,
-		body,
-	});
 
 	const response = await createServerFetch(joinUrl, {
 		method: "POST",
@@ -273,12 +234,14 @@ export const startSttSession = async (
 	};
 };
 
-export const stopSttSession = async (agentId: string) => {
+export const stopSttSession = async (
+	agentId: string,
+	config = getAgoraServerConfig(),
+) => {
 	if (!agentId) {
 		throw new Error("Missing agentId");
 	}
 
-	const config = getAgoraServerConfig();
 	const response = await createServerFetch(
 		`${config.sttRestBaseUrl}/projects/${config.appId}/agents/${agentId}/leave`,
 		{
@@ -295,16 +258,19 @@ export const stopSttSession = async (agentId: string) => {
 
 export const getSttSessionStatus = async (
 	agentId: string,
+	configOverride?: AgoraServerConfig,
+	signal?: AbortSignal,
 ): Promise<ShengwangAgentStatusResponse> => {
 	if (!agentId) {
 		throw new Error("Missing agentId");
 	}
 
-	const config = getAgoraServerConfig();
+	const config = configOverride ?? getAgoraServerConfig();
 	const response = await createServerFetch(
 		`${config.sttRestBaseUrl}/projects/${config.appId}/agents/${agentId}`,
 		{
 			method: "GET",
+			signal,
 			headers: {
 				Authorization: basicAuthHeader(config),
 			},
@@ -312,4 +278,57 @@ export const getSttSessionStatus = async (
 	);
 
 	return assertJsonResponse(response) as Promise<ShengwangAgentStatusResponse>;
+};
+
+// Official v7 list API: filter on the server instead of exposing project-wide agents.
+export const listRunningSttAgents = async (
+	channelName: string,
+	config = getAgoraServerConfig(),
+): Promise<string[]> => {
+	if (!isValidChannelName(channelName)) throw new Error("Invalid channelName");
+	const results = await Promise.all(
+		["1", "2", "5"].map(async (state) => {
+			const agents: string[] = [];
+			const cursors = new Set<string>();
+			let cursor = "";
+			do {
+				const url = new URL(
+					`${config.sttRestBaseUrl}/projects/${config.appId}/agents`,
+				);
+				url.search = new URLSearchParams({
+					channel: channelName,
+					state,
+					from_time: "0",
+					limit: "100",
+					...(cursor ? { cursor } : {}),
+				}).toString();
+				const result = await assertJsonResponse(
+					await createServerFetch(url.toString(), {
+						method: "GET",
+						headers: { Authorization: basicAuthHeader(config) },
+						signal: AbortSignal.timeout(10000),
+					}),
+				);
+				const data = result.data as
+					| { list?: { agent_id?: string; status?: string }[] }
+					| undefined;
+				if (!Array.isArray(data?.list))
+					throw new Error("Invalid STT list response");
+				for (const item of data.list) {
+					if (
+						typeof item.agent_id === "string" &&
+						["STARTING", "RUNNING", "RECOVERING"].includes(item.status ?? "")
+					)
+						agents.push(item.agent_id);
+				}
+				const next = (result.meta as { cursor?: unknown } | undefined)?.cursor;
+				cursor = typeof next === "string" ? next : "";
+				if (cursor && cursors.has(cursor))
+					throw new Error("Invalid STT list cursor");
+				if (cursor) cursors.add(cursor);
+			} while (cursor);
+			return agents;
+		}),
+	);
+	return [...new Set(results.flat())];
 };

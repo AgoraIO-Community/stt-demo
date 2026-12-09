@@ -15,6 +15,7 @@ export type ParticipantsPanelProps = {
 	members: SttRoomMember[];
 	remoteRtcUsers: RemoteRtcUser[];
 	localUserId: string;
+	activeSpeakerId?: string;
 	controllerUserId?: string;
 	controllerDisplayName?: string;
 	sessionLimitLabel: string;
@@ -41,6 +42,15 @@ const subtitleDisplayModeLabel = (
 };
 
 const MAX_COLLAPSED_PARTICIPANTS = 6;
+const speakingWaveKeys = [
+	"one",
+	"two",
+	"three",
+	"four",
+	"five",
+	"six",
+	"seven",
+];
 
 type ParticipantDisplayMember = {
 	member: SttRoomMember;
@@ -48,6 +58,7 @@ type ParticipantDisplayMember = {
 	isController: boolean;
 	audioEnabled: boolean;
 	videoEnabled: boolean;
+	isSpeaking: boolean;
 	remoteRtcUser?: RemoteRtcUser;
 };
 
@@ -55,6 +66,7 @@ export function ParticipantsPanel({
 	members,
 	remoteRtcUsers,
 	localUserId,
+	activeSpeakerId,
 	controllerUserId,
 	controllerDisplayName,
 	sessionLimitLabel,
@@ -93,6 +105,10 @@ export function ParticipantsPanel({
 				videoEnabled: isSelf
 					? cameraEnabled
 					: Boolean(remoteRtcUser?.videoTrack),
+				isSpeaking:
+					Boolean(activeSpeakerId) &&
+					(member.userId === activeSpeakerId ||
+						member.rtcUid === activeSpeakerId),
 				remoteRtcUser,
 			} satisfies ParticipantDisplayMember;
 		})
@@ -275,6 +291,7 @@ function ParticipantCard({
 		isController,
 		audioEnabled,
 		videoEnabled,
+		isSpeaking,
 		remoteRtcUser,
 	} = displayMember;
 	const isVideoCard = isSelf || videoEnabled;
@@ -289,7 +306,7 @@ function ParticipantCard({
 			<article
 				className={cardClassName}
 				data-self={isSelf}
-				data-active={isController}
+				data-active={isController || isSpeaking}
 				data-has-role={Boolean(roleLabel)}
 			>
 				<div className="p-avatar stt-participant-avatar">
@@ -299,6 +316,7 @@ function ParticipantCard({
 				<ParticipantMediaStatus
 					audioEnabled={audioEnabled}
 					videoEnabled={videoEnabled}
+					isSpeaking={isSpeaking}
 				/>
 			</article>
 		);
@@ -308,7 +326,7 @@ function ParticipantCard({
 		<article
 			className={cardClassName}
 			data-self={isSelf}
-			data-active={isController}
+			data-active={isController || isSpeaking}
 			data-has-role={Boolean(roleLabel)}
 			data-video={videoEnabled ? "on" : "off"}
 		>
@@ -334,6 +352,7 @@ function ParticipantCard({
 					<ParticipantMediaStatus
 						audioEnabled={audioEnabled}
 						videoEnabled={videoEnabled}
+						isSpeaking={isSpeaking}
 					/>
 				</div>
 			</div>
@@ -375,9 +394,11 @@ function ParticipantInfo({
 function ParticipantMediaStatus({
 	audioEnabled,
 	videoEnabled,
+	isSpeaking,
 }: {
 	audioEnabled: boolean;
 	videoEnabled: boolean;
+	isSpeaking: boolean;
 }) {
 	const t = useT();
 	return (
@@ -391,7 +412,7 @@ function ParticipantMediaStatus({
 						: t("participants.audioDisconnected")
 				}
 			>
-				{audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
+				{audioEnabled ? <Mic size={18} /> : <MicOff size={18} />}
 			</span>
 			<span
 				className="p-media-icon"
@@ -402,8 +423,15 @@ function ParticipantMediaStatus({
 						: t("participants.cameraOff")
 				}
 			>
-				{videoEnabled ? <Camera size={14} /> : <CameraOff size={14} />}
+				{videoEnabled ? <Camera size={18} /> : <CameraOff size={18} />}
 			</span>
+			{isSpeaking ? (
+				<span className="p-speaking-wave" role="img" aria-label="正在发言">
+					{speakingWaveKeys.map((key) => (
+						<span key={key} />
+					))}
+				</span>
+			) : null}
 		</div>
 	);
 }

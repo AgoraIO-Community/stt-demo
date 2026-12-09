@@ -1,0 +1,72 @@
+{
+	"name": "stt-demo-caption-viewer-desktop",
+	"version": "0.1.0",
+	"description": "Native floating captions viewer for STT Demo",
+	"author": "Agora",
+	"private": true,
+	"type": "module",
+	"main": "dist/main/main.js",
+	"scripts": {
+		"dev": "vite --config vite.renderer.config.ts",
+		"build": "vite build --config vite.renderer.config.ts && vite build --config vite.main.config.ts && vite build --config vite.preload.config.ts",
+		"pack": "bun run build && electron-builder --config electron-builder.config.cjs --dir --publish never",
+		"dist:mac": "bun run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron-builder.config.cjs --mac zip --publish never",
+		"dist:testflight": "node --experimental-strip-types scripts/testflight-build.ts",
+		"dist:win": "bun run build && node --experimental-strip-types scripts/windows-build.ts",
+		"test": "vitest run",
+		"check": "biome check ."
+	},
+	"build": {
+		"appId": "io.agora.stt-demo.caption-viewer",
+		"productName": "声网实时转录翻译",
+		"directories": {
+			"output": "release"
+		},
+		"files": [
+			"dist/**/*",
+			"package.json"
+		],
+		"extraMetadata": {
+			"main": "dist/main/main.js"
+		},
+		"asar": true,
+		"mac": {
+			"target": [
+				"zip"
+			],
+			"category": "public.app-category.productivity"
+		},
+		"win": {
+			"target": [
+				"portable"
+			]
+		},
+		"portable": {
+			"artifactName": "${productName} ${version}-${arch}-portable.${ext}"
+		}
+	},
+	"dependencies": {
+		"lucide-react": "^0.545.0",
+		"qrcode.react": "^4.2.0"
+	},
+	"devDependencies": {
+		"@testing-library/dom": "^10.4.1",
+		"@testing-library/jest-dom": "^6.9.1",
+		"@testing-library/react": "^16.3.0",
+		"@testing-library/user-event": "^14.6.1",
+		"@vitejs/plugin-react": "^6.0.1",
+		"@types/node": "^22.10.2",
+		"@types/react": "^19.2.0",
+		"@types/react-dom": "^19.2.0",
+		"@types/ws": "^8.5.13",
+		"electron": "39.8.10",
+		"electron-builder": "^26.0.12",
+		"jsdom": "^28.1.0",
+		"react": "^19.2.0",
+		"react-dom": "^19.2.0",
+		"typescript": "^6.0.2",
+		"vite": "^8.0.0",
+		"vitest": "^4.1.5",
+		"ws": "^8.18.0"
+	}
+}

@@ -2,17 +2,18 @@ import AgoraRTC, {
 	type IAgoraRTCClient,
 	type ICameraVideoTrack,
 	type ILocalAudioTrack,
+	type IMicrophoneAudioTrack,
 	type IRemoteAudioTrack,
 	type IRemoteVideoTrack,
 	type UID,
 } from "agora-rtc-sdk-ng";
 import type { DecodedSttTextMessage } from "../domain";
-import { decodeJsonSttMessage } from "./stt-json-message-decoder";
-import { decodeSttTextMessage } from "./stt-message-decoder";
 import {
-	installSubtitleDebugConsoleApi,
-	logSubtitleDebug,
-} from "./subtitle-debug";
+	createMediaAudioMixer,
+	type MediaAudioMixer,
+	stopMediaAudio,
+} from "./media-audio";
+import { decodeSttTextMessage } from "./stt-message-decoder";
 
 export type RtcJoinMode = "participant" | "viewer";
 
@@ -24,9 +25,14 @@ type GroupRtcSessionOptions = {
 	pubBotUid?: string;
 	mode?: RtcJoinMode;
 	initialMicrophoneEnabled?: boolean;
+	mediaAudioStream?: MediaStream | null;
+	onMediaAudioEnded?: () => void;
+	microphoneDeviceId?: string;
+	cameraDeviceId?: string;
 	subtitleMessageFormat?: "pb" | "json";
 	onSubtitle: (message: DecodedSttTextMessage) => void;
 	onRemoteUsersChange?: (users: RemoteRtcUser[]) => void;
+	onRtcPresenceChange?: () => void;
 };
 
 export type RemoteRtcUser = {
@@ -39,7 +45,11 @@ export type GroupRtcSession = {
 	client: IAgoraRTCClient;
 	localUid: UID;
 	setPubBotUid: (uid?: string) => void;
+	setMediaAudioStream: (stream: MediaStream | null) => Promise<void>;
+	setMicrophoneDevice: (deviceId: string) => Promise<void>;
+	setCameraDevice?: (deviceId: string) => Promise<void>;
 	setMicrophoneMuted: (muted: boolean) => Promise<void>;
+	rebuildMicrophoneTrack: () => Promise<void>;
 	setCameraEnabled: (
 		enabled: boolean,
 		previewElement?: HTMLElement | null,
@@ -49,6 +59,7 @@ export type GroupRtcSession = {
 };
 
 export type LocalCameraPreviewSession = {
+	setDevice: (deviceId: string) => Promise<void>;
 	play: (previewElement: HTMLElement | null) => void;
 	close: () => void;
 };
@@ -56,6 +67,7 @@ export type LocalCameraPreviewSession = {
 export type MediaDeviceOption = {
 	deviceId: string;
 	label: string;
+	groupId?: string;
 };
 
 export const listAvailableMediaDevices = async (): Promise<{
@@ -87,21 +99,25 @@ export const listAvailableMediaDevices = async (): Promise<{
 	};
 };
 
-export const createLocalCameraPreviewSession =
-	async (): Promise<LocalCameraPreviewSession> => {
-		const cameraTrack = await AgoraRTC.createCameraVideoTrack();
-		return {
-			play: (previewElement) => {
-				if (previewElement) {
-					cameraTrack.play(previewElement, { fit: "cover" });
-				}
-			},
-			close: () => {
-				cameraTrack.stop();
-				cameraTrack.close();
-			},
-		};
+export const createLocalCameraPreviewSession = async (
+	cameraId?: string,
+): Promise<LocalCameraPreviewSession> => {
+	const cameraTrack = await AgoraRTC.createCameraVideoTrack(
+		cameraId ? { cameraId } : undefined,
+	);
+	return {
+		setDevice: (deviceId) => cameraTrack.setDevice(deviceId),
+		play: (previewElement) => {
+			if (previewElement) {
+				cameraTrack.play(previewElement, { fit: "cover" });
+			}
+		},
+		close: () => {
+			cameraTrack.stop();
+			cameraTrack.close();
+		},
 	};
+};
 
 export const joinGroupRtcSession = async ({
 	appId,
@@ -111,18 +127,112 @@ export const joinGroupRtcSession = async ({
 	pubBotUid,
 	mode = "participant",
 	initialMicrophoneEnabled = true,
-	subtitleMessageFormat = "pb",
+	mediaAudioStream = null,
+	onMediaAudioEnded,
+	microphoneDeviceId,
+	cameraDeviceId,
 	onSubtitle,
 	onRemoteUsersChange,
+	onRtcPresenceChange,
 }: GroupRtcSessionOptions): Promise<GroupRtcSession> => {
-	installSubtitleDebugConsoleApi();
 	AgoraRTC.setParameter("EXPERIMENTS", {
 		enableStringuidCompatible: true,
 	});
 
 	const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
 	let activePubBotUid = pubBotUid;
-	let microphoneTrack: ILocalAudioTrack | null = null;
+	let activeMicrophoneDeviceId = microphoneDeviceId;
+	let microphoneTrack: IMicrophoneAudioTrack | null = null;
+	let microphoneEnabled = initialMicrophoneEnabled;
+	let microphoneRebuildPromise: Promise<void> | null = null;
+	let microphoneOperation: Promise<void> = Promise.resolve();
+	const queueMicrophoneOperation = (operation: () => Promise<void>) => {
+		const next = microphoneOperation
+			.catch(() => undefined)
+			.then(async () => {
+				if (!leaving) await operation();
+			});
+		microphoneOperation = next;
+		return next;
+	};
+	let leaving = false;
+	let mixer: MediaAudioMixer | null = null;
+	let mixedTrack: ILocalAudioTrack | null = null;
+	let sharedStream: MediaStream | null = null;
+	let removeSharedListeners = () => {};
+	const syncMixedMicrophone = () =>
+		mixer?.setMicrophone(
+			microphoneEnabled
+				? (microphoneTrack?.getMediaStreamTrack() ?? null)
+				: null,
+		);
+	const replaceMediaAudioStream = async (stream: MediaStream | null) => {
+		if (mode === "viewer" || leaving) {
+			stopMediaAudio(stream);
+			return;
+		}
+		const nextMixer = stream ? await createMediaAudioMixer(stream) : null;
+		if (leaving) {
+			await nextMixer?.close();
+			stopMediaAudio(stream);
+			return;
+		}
+		let nextTrack: ILocalAudioTrack | null = null;
+		try {
+			nextTrack = nextMixer
+				? AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: nextMixer.track })
+				: null;
+			const previous = mixedTrack ?? microphoneTrack;
+			if (previous) await client.unpublish([previous]);
+			try {
+				if (nextTrack) await client.publish([nextTrack]);
+				else if (microphoneTrack && microphoneEnabled)
+					await client.publish([microphoneTrack]);
+			} catch (error) {
+				if (previous) await client.publish([previous]).catch(() => undefined);
+				throw error;
+			}
+		} catch (error) {
+			nextTrack?.close();
+			await nextMixer?.close();
+			throw error;
+		}
+		removeSharedListeners();
+		mixedTrack?.close();
+		await mixer?.close();
+		stopMediaAudio(sharedStream);
+		sharedStream = stream;
+		mixer = nextMixer;
+		mixedTrack = nextTrack;
+		syncMixedMicrophone();
+		let endedHandled = false;
+		const ended = () => {
+			if (sharedStream !== stream || leaving || endedHandled) return;
+			endedHandled = true;
+			void setMediaAudioStream(null).catch((error) =>
+				console.error("Failed to restore microphone", error),
+			);
+			onMediaAudioEnded?.();
+		};
+		for (const track of stream?.getTracks() ?? [])
+			track.addEventListener("ended", ended);
+		removeSharedListeners = () => {
+			for (const track of stream?.getTracks() ?? [])
+				track.removeEventListener("ended", ended);
+		};
+		// Sharing can end while the SDK is publishing the mixed track.
+		if (stream?.getTracks().some((track) => track.readyState === "ended"))
+			ended();
+	};
+	let mediaChange: Promise<void> = Promise.resolve();
+	const setMediaAudioStream = (stream: MediaStream | null) => {
+		const change = mediaChange
+			.catch(() => undefined)
+			.then(() => replaceMediaAudioStream(stream));
+		mediaChange = change;
+		return change;
+	};
+	let activeCameraDeviceId = cameraDeviceId;
 	let cameraTrack: ICameraVideoTrack | null = null;
 	let isCameraPublished = false;
 	const remoteUsers = new Map<string, RemoteRtcUser>();
@@ -141,70 +251,17 @@ export const joinGroupRtcSession = async ({
 		emitRemoteUsers();
 	};
 
-	const describeStreamPayload = (stream: Uint8Array) => {
-		const previewBytes = Array.from(stream.slice(0, 16));
-		const previewText = new TextDecoder().decode(stream.slice(0, 120));
-
-		return {
-			byteLength: stream.byteLength,
-			previewBytes,
-			previewText,
-		};
-	};
-
-	const looksLikeJsonPayload = (stream: Uint8Array) => {
-		const previewText = new TextDecoder().decode(stream.slice(0, 64));
-		const firstNonWhitespaceCharacter = previewText.trimStart().at(0);
-
-		return (
-			firstNonWhitespaceCharacter === "{" || firstNonWhitespaceCharacter === "["
-		);
-	};
-
-	const looksLikeGzipPayload = (stream: Uint8Array) =>
-		stream.byteLength >= 2 && stream[0] === 0x1f && stream[1] === 0x8b;
-
-	const gunzipPayload = async (stream: Uint8Array) => {
-		if (typeof DecompressionStream === "undefined") {
-			throw new Error("DecompressionStream is not available");
-		}
-
-		const decompressionStream = new DecompressionStream("gzip");
-		const decompressedStream = new Blob([stream])
-			.stream()
-			.pipeThrough(decompressionStream);
-		const arrayBuffer = await new Response(decompressedStream).arrayBuffer();
-		return new Uint8Array(arrayBuffer);
-	};
-
-	const decodeSubtitleMessages = async (stream: Uint8Array) => {
-		if (subtitleMessageFormat !== "json") {
-			return [decodeSttTextMessage(stream)];
-		}
-
-		const candidateStream = looksLikeGzipPayload(stream)
-			? await gunzipPayload(stream)
-			: stream;
-
-		if (!looksLikeJsonPayload(candidateStream)) {
-			return [decodeSttTextMessage(stream)];
-		}
-
-		try {
-			return decodeJsonSttMessage(candidateStream);
-		} catch (error) {
-			if (error instanceof SyntaxError) {
-				return [decodeSttTextMessage(stream)];
-			}
-			throw error;
-		}
-	};
-
 	client.on("user-published", async (user, mediaType) => {
-		if (mode === "viewer") {
+		if (leaving || mode === "viewer") {
 			return;
 		}
 		await client.subscribe(user, mediaType);
+		if (leaving) {
+			user.audioTrack?.stop();
+			user.videoTrack?.stop();
+			await client.unsubscribe(user, mediaType).catch(() => undefined);
+			return;
+		}
 		if (mediaType === "audio") {
 			user.audioTrack?.play();
 			upsertRemoteUser(user.uid, { audioTrack: user.audioTrack });
@@ -233,11 +290,21 @@ export const joinGroupRtcSession = async ({
 		remoteUsers.set(key, { ...currentUser, videoTrack: undefined });
 		emitRemoteUsers();
 	});
+	client.on("user-joined", () => {
+		if (!leaving) onRtcPresenceChange?.();
+	});
+	client.on("connection-state-change", (current, previous) => {
+		if (!leaving && current === "CONNECTED" && previous === "RECONNECTING")
+			onRtcPresenceChange?.();
+	});
 	client.on("user-left", (user) => {
+		if (leaving) return;
 		const remoteUser = remoteUsers.get(String(user.uid));
+		remoteUser?.audioTrack?.stop();
 		remoteUser?.videoTrack?.stop();
 		remoteUsers.delete(String(user.uid));
 		emitRemoteUsers();
+		onRtcPresenceChange?.();
 	});
 	client.on("stream-message", async (senderUid, stream) => {
 		if (!activePubBotUid || String(senderUid) !== activePubBotUid) {
@@ -245,68 +312,185 @@ export const joinGroupRtcSession = async ({
 		}
 
 		try {
-			const looksLikeGzip = looksLikeGzipPayload(stream);
-			logSubtitleDebug("incoming subtitle stream", {
-				senderUid: String(senderUid),
-				requestedFormat: subtitleMessageFormat,
-				looksLikeGzip,
-				looksLikeJson:
-					subtitleMessageFormat === "json" && !looksLikeGzip
-						? looksLikeJsonPayload(stream)
-						: false,
-				...describeStreamPayload(stream),
-			});
-			const messages = await decodeSubtitleMessages(stream);
-
-			for (const message of messages) {
-				onSubtitle(message);
-			}
+			onSubtitle(decodeSttTextMessage(stream));
 		} catch (error) {
 			console.error("Failed to decode STT stream message", error);
 		}
 	});
+
+	type MicrophoneInputLogReason =
+		| "track-created"
+		| "device-switched"
+		| "track-ended"
+		| "track-rebuilt";
+	const logMicrophoneInput = (
+		reason: MicrophoneInputLogReason,
+		track: IMicrophoneAudioTrack,
+		requestedDeviceId = activeMicrophoneDeviceId,
+	) => {
+		try {
+			const mediaStreamTrack = track.getMediaStreamTrack();
+			console.info("[media-input]", {
+				reason,
+				requestedDeviceId: requestedDeviceId ?? null,
+				label: track.getTrackLabel(),
+				deviceId: mediaStreamTrack.getSettings().deviceId ?? null,
+				readyState: mediaStreamTrack.readyState,
+				enabled: mediaStreamTrack.enabled,
+				muted: mediaStreamTrack.muted,
+				volumeLevel: track.getVolumeLevel(),
+			});
+		} catch (error) {
+			console.warn("[media-input] diagnostics-unavailable", {
+				reason,
+				requestedDeviceId: requestedDeviceId ?? null,
+				error,
+			});
+		}
+	};
+
+	const createMicrophoneTrack = async (deviceId = activeMicrophoneDeviceId) => {
+		const track = await AgoraRTC.createMicrophoneAudioTrack(
+			deviceId ? { microphoneId: deviceId } : undefined,
+		);
+		logMicrophoneInput("track-created", track, deviceId);
+		track.on("track-ended", () => {
+			logMicrophoneInput("track-ended", track);
+			if (!leaving && track === microphoneTrack) {
+				void rebuildMicrophoneTrack().catch((error) => {
+					console.error("Failed to rebuild microphone track", error);
+				});
+			}
+		});
+		return track;
+	};
 
 	const ensureMicrophonePublished = async () => {
 		if (mode === "viewer") {
 			return;
 		}
 		if (!microphoneTrack) {
-			microphoneTrack = await AgoraRTC.createMicrophoneAudioTrack();
+			microphoneTrack = await createMicrophoneTrack();
 		}
-		await client.publish([microphoneTrack]);
+		if (mixer) syncMixedMicrophone();
+		else await client.publish([microphoneTrack]);
+	};
+
+	const replaceMicrophoneTrack = async (
+		deviceId = activeMicrophoneDeviceId,
+	) => {
+		const staleTrack = microphoneTrack;
+		microphoneTrack = null;
+		if (staleTrack) {
+			mixer?.setMicrophone(null);
+			if (!mixer) await client.unpublish([staleTrack]).catch(() => undefined);
+			staleTrack.close();
+		}
+		if (mode !== "participant" || !microphoneEnabled || leaving) return;
+		const track = await createMicrophoneTrack(deviceId);
+		if (leaving) {
+			track.close();
+			return;
+		}
+		try {
+			if (!mixer) await client.publish([track]);
+		} catch (error) {
+			track.close();
+			throw error;
+		}
+		microphoneTrack = track;
+		activeMicrophoneDeviceId = deviceId;
+		if (mixer) syncMixedMicrophone();
+		logMicrophoneInput("track-rebuilt", track);
+	};
+	const rebuildMicrophoneTrack = () => {
+		if (microphoneRebuildPromise) return microphoneRebuildPromise;
+		microphoneRebuildPromise = queueMicrophoneOperation(() =>
+			replaceMicrophoneTrack(),
+		).finally(() => {
+			microphoneRebuildPromise = null;
+		});
+		return microphoneRebuildPromise;
 	};
 
 	const localUid = await client.join(appId, channelName, token, uid);
-	if (mode === "participant" && initialMicrophoneEnabled) {
-		microphoneTrack = await AgoraRTC.createMicrophoneAudioTrack();
-		await client.publish([microphoneTrack]);
-	}
+	try {
+		if (mode === "participant" && initialMicrophoneEnabled) {
+			microphoneTrack = await createMicrophoneTrack();
+			if (mixer) syncMixedMicrophone();
+			else await client.publish([microphoneTrack]);
+		}
 
+		if (mediaAudioStream) await setMediaAudioStream(mediaAudioStream);
+	} catch (error) {
+		microphoneTrack?.close();
+		stopMediaAudio(mediaAudioStream);
+		await client.leave().catch(() => undefined);
+		throw error;
+	}
 	return {
 		client,
 		localUid,
+		setMediaAudioStream,
 		setPubBotUid: (nextUid) => {
 			activePubBotUid = nextUid;
 		},
-		setMicrophoneMuted: async (muted) => {
-			if (!muted && !microphoneTrack) {
-				await ensureMicrophonePublished();
-			}
-			if (!microphoneTrack) {
-				return;
-			}
-			await microphoneTrack?.setEnabled(!muted);
+		setMicrophoneDevice: (deviceId) =>
+			queueMicrophoneOperation(async () => {
+				if (mode === "viewer") return;
+				if (
+					microphoneTrack &&
+					microphoneTrack.getMediaStreamTrack().readyState !== "ended"
+				) {
+					await microphoneTrack.setDevice(deviceId);
+				} else {
+					await replaceMicrophoneTrack(deviceId);
+				}
+				activeMicrophoneDeviceId = deviceId;
+				syncMixedMicrophone();
+				if (microphoneTrack)
+					logMicrophoneInput("device-switched", microphoneTrack);
+			}),
+		setMicrophoneMuted: (muted) =>
+			queueMicrophoneOperation(async () => {
+				microphoneEnabled = !muted;
+				if (!muted && !microphoneTrack) await ensureMicrophonePublished();
+				if (!microphoneTrack) return;
+				await microphoneTrack.setEnabled(!muted);
+				syncMixedMicrophone();
+			}),
+		rebuildMicrophoneTrack,
+		setCameraDevice: async (deviceId) => {
+			if (mode === "viewer") return;
+			if (cameraTrack) await cameraTrack.setDevice(deviceId);
+			activeCameraDeviceId = deviceId;
 		},
 		setCameraEnabled: async (enabled, previewElement) => {
-			if (mode === "viewer") {
+			if (leaving || mode === "viewer") {
 				return;
 			}
 			if (enabled) {
 				if (!cameraTrack) {
-					cameraTrack = await AgoraRTC.createCameraVideoTrack();
+					cameraTrack = await AgoraRTC.createCameraVideoTrack(
+						activeCameraDeviceId
+							? { cameraId: activeCameraDeviceId }
+							: undefined,
+					);
+					if (leaving) {
+						cameraTrack.close();
+						cameraTrack = null;
+						return;
+					}
 				}
 				if (!isCameraPublished) {
-					await client.publish([cameraTrack]);
+					const track = cameraTrack;
+					await client.publish([track]);
+					if (leaving) {
+						await client.unpublish([track]).catch(() => undefined);
+						track.stop();
+						track.close();
+						return;
+					}
 					isCameraPublished = true;
 				}
 				if (previewElement) {
@@ -334,7 +518,20 @@ export const joinGroupRtcSession = async ({
 			}
 		},
 		leave: async () => {
+			leaving = true;
+			await microphoneOperation.catch(() => undefined);
+			await mediaChange.catch(() => undefined);
+			removeSharedListeners();
+			if (mixedTrack)
+				await client.unpublish([mixedTrack]).catch(() => undefined);
+			mixedTrack?.close();
+			mixedTrack = null;
+			await mixer?.close();
+			mixer = null;
+			stopMediaAudio(sharedStream);
+			sharedStream = null;
 			for (const remoteUser of remoteUsers.values()) {
+				remoteUser.audioTrack?.stop();
 				remoteUser.videoTrack?.stop();
 			}
 			remoteUsers.clear();

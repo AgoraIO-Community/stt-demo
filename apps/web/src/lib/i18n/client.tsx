@@ -17,7 +17,11 @@ const resolveMessage = (
 	let current: MessageTree | TranslationValue | undefined = tree;
 
 	for (const part of parts) {
-		if (!current || typeof current === "string" || typeof current === "function") {
+		if (
+			!current ||
+			typeof current === "string" ||
+			typeof current === "function"
+		) {
 			return undefined;
 		}
 		current = current[part];
@@ -57,7 +61,9 @@ export function LocaleProvider({
 		[locale],
 	);
 
-	return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+	return (
+		<LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>
+	);
 }
 
 export const useLocale = () => {
@@ -86,4 +92,3 @@ export const useT = () => {
 		[messages],
 	);
 };
-

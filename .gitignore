@@ -1,6 +1,7 @@
 node_modules
 .DS_Store
 dist
+apps/caption-viewer-desktop/release/
 CONTEXT.md
 .tanstack
 .env

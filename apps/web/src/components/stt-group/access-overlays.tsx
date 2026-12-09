@@ -1,11 +1,20 @@
-import { FileJson2, ImagePlus, QrCode, TriangleAlert, X } from "lucide-react";
+import {
+	FileJson2,
+	ImagePlus,
+	Link,
+	QrCode,
+	TriangleAlert,
+	X,
+} from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import * as React from "react";
 import { useT } from "#/lib/i18n";
 import {
 	type BrandSettings,
+	formatKeywordsEditorValue,
 	getBrandNameRemaining,
 	MAX_BRAND_NAME_LENGTH,
+	parseKeywordsEditorJson,
 } from "#/lib/stt-group";
 
 type CropState = {
@@ -146,21 +155,27 @@ export type AccessOverlaysProps = {
 		| "plugin"
 		| "qr"
 		| "advanced"
+		| "preset"
 		| "skin-settings"
 		| "confirm-apply"
 		| "confirm-stop"
 		| null;
+	vendorQx?: boolean;
+	onVendorQxChange?: (enabled: boolean) => void;
 	brandSettings: BrandSettings;
 	pendingLogoFile: File | null;
 	viewerUrl?: string | null;
 	viewerLinkLoading?: boolean;
 	viewerLinkError?: string | null;
+	pluginConnectionStatus?: string;
 	onBrandSettingsChange: (next: BrandSettings) => void;
 	onConfirmBrandSettings: () => void;
 	onLogoSelected: (file: File) => void;
 	onLogoCanceled: () => void;
 	onLogoConfirmed: (dataUrl: string, file: File) => void;
 	onLogoReedit: (file: File) => void;
+	keywordsOverride?: string[];
+	onConfirmKeywords?: (keywords: string[]) => void;
 	onClose: () => void;
 	onConfirmStop: () => void;
 };
@@ -168,17 +183,22 @@ export type AccessOverlaysProps = {
 export function AccessOverlays({
 	channelName,
 	activeOverlay,
+	vendorQx,
+	onVendorQxChange,
 	brandSettings,
 	pendingLogoFile,
 	viewerUrl,
 	viewerLinkLoading = false,
 	viewerLinkError = null,
+	pluginConnectionStatus,
 	onBrandSettingsChange,
 	onConfirmBrandSettings,
 	onLogoSelected,
 	onLogoCanceled,
 	onLogoConfirmed,
 	onLogoReedit,
+	keywordsOverride,
+	onConfirmKeywords = () => undefined,
 	onClose,
 	onConfirmStop,
 }: AccessOverlaysProps) {
@@ -186,6 +206,7 @@ export function AccessOverlays({
 	const t = useT();
 	const [drawerKey, setDrawerKey] = React.useState<string | null>(null);
 	const [confirmApplyOpen, setConfirmApplyOpen] = React.useState(false);
+	const [keywordsEditorText, setKeywordsEditorText] = React.useState("");
 	const [cropError, setCropError] = React.useState<string | null>(null);
 	const [cropLoading, setCropLoading] = React.useState(false);
 	const [cropState, setCropState] = React.useState<CropState | null>(null);
@@ -195,6 +216,17 @@ export function AccessOverlays({
 			setConfirmApplyOpen(false);
 		}
 	}, [activeOverlay]);
+
+	React.useEffect(() => {
+		if (drawerKey !== "hotwords") {
+			return;
+		}
+		setKeywordsEditorText(
+			keywordsOverride === undefined
+				? t("overlays.advancedHotwordsCardValue")
+				: formatKeywordsEditorValue(keywordsOverride),
+		);
+	}, [drawerKey, keywordsOverride, t]);
 
 	React.useEffect(() => {
 		if (!activeOverlay) {
@@ -276,24 +308,28 @@ export function AccessOverlays({
 	const advancedItems = [
 		{
 			key: "context",
+			supported: false,
 			title: t("overlays.advancedContextCardTitle"),
 			desc: t("overlays.advancedContextCardDesc"),
 			value: t("overlays.advancedContextCardValue"),
 		},
 		{
 			key: "reference",
+			supported: false,
 			title: t("overlays.advancedReferenceCardTitle"),
 			desc: t("overlays.advancedReferenceCardDesc"),
 			value: t("overlays.advancedReferenceCardValue"),
 		},
 		{
 			key: "hotwords",
+			supported: true,
 			title: t("overlays.advancedHotwordsCardTitle"),
 			desc: t("overlays.advancedHotwordsCardDesc"),
 			value: t("overlays.advancedHotwordsCardValue"),
 		},
 		{
 			key: "glossary",
+			supported: false,
 			title: t("overlays.advancedGlossaryCardTitle"),
 			desc: t("overlays.advancedGlossaryCardDesc"),
 			value: t("overlays.advancedGlossaryCardValue"),
@@ -317,6 +353,10 @@ export function AccessOverlays({
 		</svg>
 	);
 	const activeDrawer = advancedItems.find((item) => item.key === drawerKey);
+	const keywordsValidation = parseKeywordsEditorJson(keywordsEditorText);
+	const keywordsValidationMessage = keywordsValidation.ok
+		? t("overlays.valid")
+		: t(`overlays.keywordsError.${keywordsValidation.code}`);
 	const remainingBrandName = getBrandNameRemaining(brandSettings.productName);
 	const dragStateRef = React.useRef<{
 		originCenterX: number;
@@ -476,10 +516,27 @@ export function AccessOverlays({
 									<span>{t("overlays.pluginStep3")}</span>
 								</li>
 							</ol>
+							<div className="plugin-connect-panel">
+								<div className="plugin-connect-panel__row">
+									<span>{t("overlays.pluginChannelLabel")}</span>
+									<strong className="mono">{channelName || "-"}</strong>
+								</div>
+								<div className="plugin-connect-panel__meta">
+									<span>
+										<Link size={13} />
+										{t("overlays.pluginLocalPortRange")}
+									</span>
+									<strong>
+										{pluginConnectionStatus ?? t("overlays.pluginStatusIdle")}
+									</strong>
+								</div>
+							</div>
 							<div className="download-grid stt-surface-download-grid">
-								<button
+								<a
 									className="download-card stt-surface-download-card"
-									type="button"
+									href="https://testflight.apple.com/join/Rhq6XK3A"
+									target="_blank"
+									rel="noopener noreferrer"
 								>
 									<svg
 										width="18"
@@ -492,9 +549,9 @@ export function AccessOverlays({
 									</svg>
 									<div>
 										<strong>{t("overlays.downloadMac")}</strong>
-										<span className="mono">.app · macOS 12+</span>
+										<span className="mono">TestFlight · macOS 13+</span>
 									</div>
-								</button>
+								</a>
 								<button
 									className="download-card stt-surface-download-card"
 									type="button"
@@ -544,14 +601,17 @@ export function AccessOverlays({
 							)}
 						</div>
 						<p>
-							{viewerLinkLoading
-								? t("overlays.qrGenerating")
-								: viewerLinkError
-									? viewerLinkError
-									: t("overlays.qrHint")}
+							{viewerUrl
+								? t("overlays.qrHint")
+								: viewerLinkLoading
+									? t("overlays.qrGenerating")
+									: viewerLinkError || t("overlays.qrHint")}
 						</p>
 						{viewerUrl ? (
 							<>
+								<p>
+									{t("mobile.roomNumber")}: <strong>{channelName}</strong>
+								</p>
 								<div className="qr-url mono">{viewerUrl}</div>
 								<div className="qr-actions">
 									<button
@@ -572,6 +632,47 @@ export function AccessOverlays({
 				</div>
 			) : null}
 
+			{activeOverlay === "preset" && (
+				<div className="overlay stt-overlay">
+					<div
+						className="dialog glass stt-dialog"
+						role="dialog"
+						aria-modal="true"
+						aria-labelledby="preset-title"
+						aria-describedby="preset-hint"
+					>
+						<button
+							className="dialog-close stt-surface-close"
+							type="button"
+							aria-label={t("common.close")}
+							onClick={onClose}
+						>
+							<X size={14} />
+						</button>
+						<div className="dialog-head plain stt-dialog__head stt-dialog__head--plain">
+							<div>
+								<h2 id="preset-title">{t("appShell.preset")}</h2>
+								<p id="preset-hint">{t("appShell.presetHint")}</p>
+							</div>
+						</div>
+						<div className="dialog-body stt-dialog__body">
+							<label className="stt-field">
+								App ID
+								<select
+									className="field-input"
+									value={vendorQx ? "vendor-qx" : ""}
+									onChange={(event) =>
+										onVendorQxChange?.(event.target.value === "vendor-qx")
+									}
+								>
+									<option value="">{t("appShell.presetOff")}</option>
+									<option value="vendor-qx">YF-STT-Demo-Vendor-QX</option>
+								</select>
+							</label>
+						</div>
+					</div>
+				</div>
+			)}
 			{activeOverlay === "advanced" ? (
 				<div className="overlay stt-overlay" data-migrated-component="Overlay">
 					<div
@@ -601,17 +702,22 @@ export function AccessOverlays({
 										className="adv-card"
 										type="button"
 										key={item.key}
-										onClick={() => setDrawerKey(item.key)}
+										disabled={!item.supported}
+										onClick={() => item.supported && setDrawerKey(item.key)}
 									>
 										<span className="adv-card-copy">
 											<strong>{item.title}</strong>
 											<p>{item.desc}</p>
 										</span>
 										<span className="adv-card-foot">
-											<span className="json-tag">JSON</span>
-											<span className="adv-card-arrow">
-												{renderAdvancedArrow()}
+											<span className="json-tag">
+												{item.supported ? "JSON" : t("overlays.unsupported")}
 											</span>
+											{item.supported ? (
+												<span className="adv-card-arrow">
+													{renderAdvancedArrow()}
+												</span>
+											) : null}
 										</span>
 									</button>
 								))}
@@ -773,19 +879,35 @@ export function AccessOverlays({
 					</header>
 					<div className="drawer-body stt-drawer__body">
 						<div className="drawer-toolbar stt-drawer__toolbar">
-							<button className="mini-btn" type="button">
+							<button
+								className="mini-btn"
+								type="button"
+								onClick={() => {
+									if (keywordsValidation.ok) {
+										setKeywordsEditorText(
+											formatKeywordsEditorValue(keywordsValidation.keywords),
+										);
+									}
+								}}
+							>
 								{t("overlays.formatJson")}
 							</button>
 							<span className="json-hint mono">
 								<FileJson2 size={13} />
 								{t("overlays.jsonValidation")}
 							</span>
-							<span className="validity">{t("overlays.valid")}</span>
+							<span
+								className={`validity${keywordsValidation.ok ? "" : " invalid"}`}
+							>
+								{keywordsValidationMessage}
+							</span>
 						</div>
 						<textarea
-							className="json-editor mono stt-json-editor stt-drawer__content"
+							className={`json-editor mono stt-json-editor stt-drawer__content${keywordsValidation.ok ? "" : " invalid"}`}
 							spellCheck={false}
-							defaultValue={activeDrawer.value}
+							value={keywordsEditorText}
+							onChange={(event) => setKeywordsEditorText(event.target.value)}
+							aria-invalid={!keywordsValidation.ok}
 						/>
 					</div>
 					<footer className="drawer-foot stt-drawer__foot">
@@ -799,6 +921,7 @@ export function AccessOverlays({
 						<button
 							className="btn-primary stt-button stt-button--primary"
 							type="button"
+							disabled={!keywordsValidation.ok}
 							onClick={() => setConfirmApplyOpen(true)}
 						>
 							<span className="stt-button__content">
@@ -810,7 +933,10 @@ export function AccessOverlays({
 			) : null}
 
 			{activeOverlay === "confirm-apply" || confirmApplyOpen ? (
-				<div className="overlay stt-overlay" data-migrated-component="Overlay">
+				<div
+					className="overlay stt-overlay stt-overlay--above-drawer"
+					data-migrated-component="Overlay"
+				>
 					<div
 						className="dialog narrow glass stt-dialog stt-dialog--confirm"
 						role="dialog"
@@ -851,6 +977,9 @@ export function AccessOverlays({
 								className="btn-primary stt-button stt-button--primary"
 								type="button"
 								onClick={() => {
+									if (keywordsValidation.ok) {
+										onConfirmKeywords(keywordsValidation.keywords);
+									}
 									setConfirmApplyOpen(false);
 									setDrawerKey(null);
 								}}

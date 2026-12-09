@@ -15,4 +15,3 @@ export const resolveEnvironmentDefaultLocale = (
 
 	return DEFAULT_FALLBACK_LOCALE;
 };
-

@@ -1,20 +1,24 @@
 import { createFileRoute } from "@tanstack/react-router";
-import type { MobileViewerLinkRequest } from "#/lib/stt-group";
-import { createMobileViewerLink } from "#/lib/stt-group/server/mobile-viewer";
+import { isValidChannelName } from "#/lib/stt-group";
+import { resolveMobileViewerOrigin } from "#/lib/stt-group/server/env";
 
 export const Route = createFileRoute("/api/mobile-viewer/link")({
 	server: {
 		handlers: {
 			POST: async ({ request }) => {
 				try {
-					const body = (await request.json()) as MobileViewerLinkRequest;
-					const requestOrigin = new URL(request.url).origin;
-					return Response.json(
-						await createMobileViewerLink({
-							requestOrigin,
-							...body,
-						}),
+					const body = await request.json();
+					if (
+						typeof body.channelName !== "string" ||
+						!isValidChannelName(body.channelName)
+					)
+						throw new Error("Invalid channelName");
+					const requestOrigin = resolveMobileViewerOrigin(
+						new URL(request.url).origin,
 					);
+					return Response.json({
+						viewerUrl: `${requestOrigin}/mobile?channelName=${encodeURIComponent(body.channelName.trim())}`,
+					});
 				} catch (error) {
 					return Response.json(
 						{

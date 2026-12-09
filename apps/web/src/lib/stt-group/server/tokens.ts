@@ -16,10 +16,12 @@ export const createRtcToken = ({
 	channelName,
 	uid,
 	config = getRtcAgoraTokenConfig(),
+	viewer = false,
 }: {
 	channelName: string;
 	uid: string;
 	config?: AgoraRuntimeConfig;
+	viewer?: boolean;
 }) => {
 	const { appId, appCertificate, usesDynamicToken } = config;
 	const numericUid = Number(uid);
@@ -36,14 +38,20 @@ export const createRtcToken = ({
 		appCertificate,
 		channelName,
 		numericUid,
-		RtcRole.PUBLISHER,
+		viewer ? RtcRole.SUBSCRIBER : RtcRole.PUBLISHER,
 		getPrivilegeExpireTs(),
 	);
 
 	return { appId, token, uid };
 };
 
-export const createRtmToken = ({ userId }: { userId: string }) => {
+export const createRtmToken = ({
+	userId,
+	ttlSeconds = TOKEN_TTL_SECONDS,
+}: {
+	userId: string;
+	ttlSeconds?: number;
+}) => {
 	const { appId, appCertificate, usesDynamicToken } = getRtmAgoraTokenConfig();
 	if (!usesDynamicToken) {
 		return { appId, token: null, userId };
@@ -54,7 +62,8 @@ export const createRtmToken = ({ userId }: { userId: string }) => {
 		appCertificate,
 		userId,
 		RtmRole.Rtm_User,
-		getPrivilegeExpireTs(),
+		Math.floor(Date.now() / 1000) +
+			Math.min(TOKEN_TTL_SECONDS, Math.max(1, ttlSeconds)),
 	);
 
 	return { appId, token, userId };
